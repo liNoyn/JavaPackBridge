@@ -1,0 +1,93 @@
+# JavaPackBridge
+
+A [LeviLamina](https://github.com/LiteLDev/LeviLamina) **client** mod for Minecraft Bedrock Edition on Windows that draws the block models of **Java Edition resource packs**.
+
+Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At startup the mod converts it into block models and a Bedrock resource pack, and you switch it on from the game's own resource pack screen.
+
+> **Status: experimental.** It works with the packs it has been developed against, but it is not a complete reimplementation of Java rendering. Read [Limitations](#limitations) first.
+
+## What it handles
+
+- Block models from `blockstates` and `models`: variants, multipart, weighted random models, element rotations, `uvlock`
+- Java face UVs, tinting, cutout and translucent faces
+- Animated block textures (frame order, timing and interpolation)
+- Texture-only packs: changed textures are placed at the matching Bedrock texture paths
+- Stacking several packs, including overlays, `filter.block` and nested ZIPs
+- [Respackopts](https://modrinth.com/mod/respackopts) conditional files, configured with a JSON file
+- Block states that Bedrock does not have, derived while drawing: connections, redstone, pistons, note blocks, sculk sensors and target blocks
+- Block items (inventory, held, dropped) keep their 3D Bedrock shape
+
+## Requirements
+
+- Windows, Minecraft Bedrock 1.26.60
+- LeviLamina client 26.60.x (built against 26.60.0)
+- A Java Edition client jar, used for vanilla models and textures. It is found automatically in `%APPDATA%\.minecraft\versions` or in the Prism Launcher libraries, or can be set in `config.json`.
+- `blockstate_mappings.json` from [ViaBedrock](https://github.com/RaphiMC/ViaBedrock) (see below). It is **not** included in this repository.
+
+## Install
+
+1. Build the mod (see [Build](#build)) and copy `bin/JavaPackBridge` into your game's `mods` folder.
+2. Download [`blockstate_mappings.json`](https://github.com/RaphiMC/ViaBedrock/blob/main/src/main/resources/assets/viabedrock/data/custom/blockstate_mappings.json) from ViaBedrock and place it at `mods/JavaPackBridge/data/blockstate_mappings.json`. ViaBedrock is licensed under the GPL; this project only reads the file as input.
+3. Put Java resource packs into `mods/JavaPackBridge/packs/`.
+4. Start the game. The first launch takes longer because textures are matched and packs are converted.
+5. On the home screen, open **Settings → Global Resources** and activate the packs whose names start with `Java:`.
+
+## Configuration
+
+| File | Purpose |
+| --- | --- |
+| `mods/JavaPackBridge/data/config.json` | `enabled`, `javaJar`, `developmentPacks`, and the face orientation table |
+| `mods/JavaPackBridge/packs/<pack file name>.options.json` | Respackopts settings for one pack. Created with the pack's defaults; edit it and restart the game |
+
+## Limitations
+
+- Only blocks and block textures are converted. Entity models, item models, GUI, fonts, sounds, shaders and mod-specific extensions are not.
+- Change active packs from the home screen. Switching packs while inside a world is not supported.
+- Crashes have been seen when moving to another world within the same game session. The cause is unknown.
+- Offline checks against 105 distributed packs found problems that are still open:
+  - missing glass pane textures with some packs (for example Whimscape),
+  - Respackopts settings that are referenced with a pack ID prefix are not resolved,
+  - a few packs have missing tile references or UVs outside the texture,
+  - the `jpbconv` tool fails on some file names containing non-ASCII characters.
+- Not every converted block has been checked in game.
+
+## Build
+
+Requires [xmake](https://xmake.io) and LLVM (`clang-cl`) with the Visual Studio build tools.
+
+```bash
+xmake f -y -p windows -a x64 -m release
+xmake
+```
+
+The mod is written to `bin/JavaPackBridge/`.
+
+### Tests
+
+The tests run without the game. The argument is a scratch directory that must not exist yet.
+
+```bash
+xmake build jpbtests
+xmake run jpbtests <new scratch directory>
+```
+
+### Offline converter
+
+`jpbconv` converts a pack without starting the game, which is useful for debugging.
+
+```bash
+xmake build jpbconv
+xmake run jpbconv <pack> <out> <Java client jar> <Bedrock data/resource_packs> <blockstate_mappings.json> [lower packs, bottom to top]
+```
+
+Use absolute paths; `xmake run` starts the program in the build output directory.
+
+## Legal
+
+- This project is not affiliated with or endorsed by Mojang or Microsoft.
+- No game assets or resource packs are included. Respect the license of every resource pack you convert; do not redistribute converted output without the author's permission.
+- Dependencies fetched at build time: LeviLamina, [miniz](https://github.com/richgel999/miniz) and [stb](https://github.com/nothings/stb), each under its own license.
+
+## License
+
+[MIT](LICENSE)

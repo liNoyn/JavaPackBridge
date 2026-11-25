@@ -1,0 +1,17 @@
+.xmake/
+build/
+bin/
+vsxmake*/
+.vscode/
+.vs/
+__pycache__/
+*.pyc
+
+# local only
+backups/
+*.zip
+*.jar
+# earlier Python prototype of the converter (superseded by src/mod/Converter.cpp)
+tools/convert.py
+tools/nbt.py
+tools/png.py
