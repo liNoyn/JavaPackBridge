@@ -69,6 +69,8 @@
 #include "mod/JavaFaceUv.h"
 #include "mod/JavaModelRandom.h"
 #include "mod/ModelSurface.h"
+#include "mod/PackPanel.h"
+#include "mod/PackSwitch.h"
 #include "ll/api/service/GamingStatus.h"
 #include "mod/SensorPower.h"
 #include "mc/deps/core/file/Path.h"
@@ -2021,13 +2023,27 @@ bool JavaPackBridge::enable() {
     JpbCanTessellateBlockItemHook::hook();
     JpbCircuitEvaluateHook::hook();
     JpbGetForBlockHook::hook();
+    installPackSwitch();
+    installPackPanel({
+        [this](std::string const& uuid) {
+            auto prepared = packs();
+            return std::any_of(prepared.begin(), prepared.end(), [&](Prepared const& p) {
+                return p.ok && std::equal(p.uuid.begin(), p.uuid.end(), uuid.begin(), uuid.end(), [](char a, char b) {
+                    return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+                });
+            });
+        },
+        packsDir(),
+    });
     getSelf().getLogger().info(
-        "Enabled. Activate the packs starting with \"Java:\" under Settings -> Global Resources"
+        "Enabled. Activate the packs starting with \"Java:\" under Settings -> Global Resources, or press F6 in a world"
     );
     return true;
 }
 
 bool JavaPackBridge::disable() {
+    uninstallPackPanel();
+    uninstallPackSwitch();
     JpbTessellateInWorldHook::unhook();
     JpbTessellateBlockInWorldHook::unhook();
     JpbVertexHook::unhook();

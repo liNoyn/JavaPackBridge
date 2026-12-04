@@ -42,6 +42,7 @@ target("JavaPackBridge")
         set_toolchains("clang-cl")
     end
     add_packages("levilamina", "miniz", "stb")
+    add_syslinks("shell32") -- ShellExecuteW (open the pack folder from the pack screen)
     set_kind("shared")
     set_languages("c++20")
     set_symbols("debug")

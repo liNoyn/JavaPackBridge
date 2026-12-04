@@ -32,6 +32,12 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 4. Start the game. The first launch takes longer because textures are matched and packs are converted.
 5. On the home screen, open **Settings → Global Resources** and activate the packs whose names start with `Java:`.
 
+### Switching packs inside a world
+
+Press **F6** in a world to open the resource pack screen. It lists the same global resource packs as Settings → Global Resources. Move packs between **Available** and **Active** (Space), order the active ones (top has priority), and press **Done**. The game reloads its resources without leaving the world; the choice is saved for the next start. **Reload resources** reloads the current packs.
+
+Java packs are converted at startup, so a pack newly dropped into the `packs` folder appears after the next launch.
+
 ## Configuration
 
 | File | Purpose |
@@ -42,7 +48,7 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 ## Limitations
 
 - Converts Java blocks, block textures, and flat icons for mapped vanilla items. For Java 1.21.4 item definitions, static generated models, composites of those models, and constant RGB tints can be baked into a Bedrock item texture. Item 3D geometry, runtime item conditions, entity models, GUI, fonts, sounds, shaders, and mod-specific extensions remain unsupported.
-- Change active packs from the home screen. Switching packs while inside a world is not supported.
+- Switching packs inside a world is new and has been tested on few setups. Restart the game if textures look wrong after a switch.
 - On Bedrock 1.26.60.05, switching worlds in the same session can crash with converted Bedrock packs. The crash reproduced with a converted Faithful 32x pack active and the JavaPackBridge mod unloaded. The same worlds switched successfully with their resource packs removed. The underlying cause is still unknown.
 - Offline checks against 105 distributed packs found problems that are still open:
   - some packs reference textures or models absent from both the selected packs and vanilla,
@@ -87,6 +93,7 @@ Use absolute paths; `xmake run` starts the program in the build output directory
 
 - This project is not affiliated with or endorsed by Mojang or Microsoft.
 - No game assets or resource packs are included. Respect the license of every resource pack you convert; do not redistribute converted output without the author's permission.
+- The in-world pack switching follows the approach of [Tessera](https://github.com/AFAlimru/Tessera) by AFAlimru (LGPL-3.0): replacing the full stack the loader serves, running the game's own reload routine, waiting for the terrain atlas, and refreshing player skins afterwards.
 - Dependencies fetched at build time: LeviLamina, [miniz](https://github.com/richgel999/miniz) and [stb](https://github.com/nothings/stb), each under its own license.
 
 ## License
