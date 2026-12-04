@@ -21,6 +21,8 @@
 #include "mc/client/player/LocalPlayer.h"
 #include "mc/client/renderer/block/BlockGraphics.h"
 #include "mc/client/renderer/game/LevelRenderer.h"
+#include "mc/client/renderer/MinecraftGameplayGraphicsResources.h"
+#include "mc/client/renderer/MinecraftGraphics.h"
 #include "mc/client/renderer/texture/TextureAtlas.h"
 #include "mc/client/renderer/texture/TextureAtlasResourceCallbacks.h"
 #include "mc/deps/core/resource/PackOrigin.h"
@@ -169,6 +171,22 @@ LL_TYPE_INSTANCE_HOOK(
     return origin(root, std::move(status), done, std::move(group), mip, packs, std::move(outFinal), std::move(outSources));
 }
 
+// The reload replaces the block lighting config, but the level renderer only holds a weak pointer to the old one
+// and has no way to take the new one: torches and other light sources then stop lighting the terrain until the
+// world is loaded again. Holding the old config keeps the renderer's lighting working (Java packs do not change it).
+// Every config a renderer may still point at is kept; one small object per reload.
+std::vector<std::shared_ptr<RuntimeLocalLightingConfig const>> gKeptLighting;
+
+void keepRendererLighting(ClientInstance& client) {
+    auto graphics = client.getMinecraftGraphics();
+    std::weak_ptr<RuntimeLocalLightingConfig const> lighting =
+        graphics->mMinecraftGameplayGraphicsResources->mRuntimeLocalLightingConfig;
+    if (auto current = lighting.lock()) {
+        if (std::ranges::find(gKeptLighting, current) == gKeptLighting.end()) gKeptLighting.push_back(std::move(current));
+        trace("lighting config kept");
+    }
+}
+
 LL_TYPE_INSTANCE_HOOK(JpbEndFrameHook, ll::memory::HookPriority::Normal, MinecraftGame, &MinecraftGame::endFrame, void) {
     origin();
     tickWatchedBlocks();
@@ -192,7 +210,9 @@ LL_TYPE_INSTANCE_HOOK(JpbEndFrameHook, ll::memory::HookPriority::Normal, Minecra
                 auto const& experiments = static_cast<Experiments const&>(*level->getLevelData().mExperiments);
                 BlockGraphics::reloadBlockTextures(getResourcePackManager(), experiments);
                 trace("block textures reloaded");
-                if (auto* renderer = client->getLevelRenderer()) renderer->rebuildAllRenderChunkGeometry();
+                if (auto* renderer = client->getLevelRenderer()) {
+                    renderer->rebuildAllRenderChunkGeometry();
+                }
                 trace("chunks marked for rebuild");
                 gSkinStart = std::chrono::steady_clock::now();
                 gSkinPass  = 1;
@@ -220,6 +240,7 @@ LL_TYPE_INSTANCE_HOOK(JpbEndFrameHook, ll::memory::HookPriority::Normal, Minecra
         gWaited = 0;
         // The listener notification (onActiveResourcePacksChanged) does nothing with a world open;
         // this is the routine behind it.
+        if (auto client = ll::service::getClientInstance(); client && client->getLevel()) keepRendererLighting(*client);
         trace("calling _onActiveResourcePacksChanged");
         _onActiveResourcePacksChanged(getResourcePackManager(), true);
         trace("_onActiveResourcePacksChanged returned");

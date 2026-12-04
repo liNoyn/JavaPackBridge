@@ -52,13 +52,13 @@ Java packs are converted at startup, so a pack newly dropped into the `packs` fo
 ## Limitations
 
 - Converts Java blocks, block textures, and flat icons for mapped vanilla items. For Java 1.21.4 item definitions, static generated models, composites of those models, and constant RGB tints can be baked into a Bedrock item texture. Item 3D geometry, runtime item conditions, entity models, GUI, fonts, sounds, shaders, and mod-specific extensions remain unsupported.
-- Switching packs inside a world is new and has been tested on few setups. Adding a pack shows the game's own loading screen for about 20 seconds; removing one takes about 2 seconds. Restart the game if textures look wrong after a switch. After a switch, block light (torches, glowstone) is missing until you leave and rejoin the world.
+- Switching packs inside a world is new and has been tested on few setups. Adding a pack shows the game's own loading screen for about 20 seconds; removing one takes about 2 seconds. Restart the game if textures look wrong after a switch.
 - On Bedrock 1.26.60.05, switching worlds in the same session can crash with converted Bedrock packs. The crash reproduced with a converted Faithful 32x pack active and the mod unloaded. The same worlds switched successfully with their resource packs removed. The underlying cause is still unknown.
 - Offline checks against 105 distributed packs found problems that are still open:
   - some packs reference textures or models absent from both the selected packs and vanilla,
   - faces with out-of-range texture coordinates are clipped to the tile and may look different.
-- Java `light_emission` on model elements is not drawn: the light that reaches the screen does not come from the per-vertex value Kiln can change.
-- Java water textures are written to Bedrock's grey water images, but the game kept its own water textures in testing.
+- Java `light_emission` on model elements is not drawn: Bedrock 1.26 lights blocks from a light volume, not from the per-vertex value Kiln can change.
+- Java water textures are written to Bedrock's grey water images, but Bedrock 1.26.60 kept drawing its own water in testing (other animated textures such as magma do change).
 - A jukebox's model updates within about half a second after a disc is inserted or removed; this has not been checked in game yet.
 - Not every converted block has been checked in game.
 
