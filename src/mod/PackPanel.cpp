@@ -65,17 +65,33 @@ struct Hit {
 std::vector<Hit> gHits;
 enum Action { SelectAvailable, SelectEnabled, Toggle, MoveUp, MoveDown, Apply, Cancel, OpenFolder, Reload };
 
-bool japanese() {
-    static bool const ja = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_JAPANESE;
-    return ja;
+// 0 English, 1 Japanese, 2 Simplified Chinese, 3 Traditional Chinese (from the Windows display language)
+int uiLanguage() {
+    static int const lang = [] {
+        LANGID const id = GetUserDefaultUILanguage();
+        if (PRIMARYLANGID(id) == LANG_JAPANESE) return 1;
+        if (PRIMARYLANGID(id) == LANG_CHINESE) {
+            auto const sub = SUBLANGID(id);
+            return sub == SUBLANG_CHINESE_TRADITIONAL || sub == SUBLANG_CHINESE_HONGKONG || sub == SUBLANG_CHINESE_MACAU ? 3 : 2;
+        }
+        return 0;
+    }();
+    return lang;
 }
-std::string tr(char const* en, char const* ja) { return japanese() ? ja : en; }
+std::string tr(char const* en, char const* ja, char const* zhHans, char const* zhHant) {
+    switch (uiLanguage()) {
+    case 1: return ja;
+    case 2: return zhHans;
+    case 3: return zhHant;
+    default: return en;
+    }
+}
 
 std::string reloadText(std::string const& code) {
-    if (code == "reload-queued" || code == "reload-running") return tr("Reloading resources...", "リソースを読み込み直しています…");
-    if (code == "reload-done") return tr("Resources reloaded", "リソースを読み込み直しました");
-    if (code == "reload-timeout") return tr("The reload did not finish. Restart the game if textures look wrong.", "読み込み直しが終わりませんでした。表示がおかしい場合はゲームを再起動してください");
-    if (code == "reload-failed") return tr("The reload failed. Restart the game.", "読み込み直しに失敗しました。ゲームを再起動してください");
+    if (code == "reload-queued" || code == "reload-running") return tr("Reloading resources...", "リソースを読み込み直しています…", "正在重新加载资源…", "正在重新載入資源…");
+    if (code == "reload-done") return tr("Resources reloaded", "リソースを読み込み直しました", "资源已重新加载", "資源已重新載入");
+    if (code == "reload-timeout") return tr("The reload did not finish. Restart the game if textures look wrong.", "読み込み直しが終わりませんでした。表示がおかしい場合はゲームを再起動してください", "重新加载未完成。如果材质显示异常，请重启游戏", "重新載入未完成。如果材質顯示異常，請重新啟動遊戲");
+    if (code == "reload-failed") return tr("The reload failed. Restart the game.", "読み込み直しに失敗しました。ゲームを再起動してください", "重新加载失败。请重启游戏", "重新載入失敗。請重新啟動遊戲");
     return {};
 }
 
@@ -130,7 +146,7 @@ void openPanel() {
         auto created = client->getSceneFactory().createCommonDialogInfoScreen("", "");
         if (!created) return;
         gDraft   = readGlobalPacks(gHost.isJava);
-        gMessage = gDraft.error.empty() ? std::string{} : tr("Cannot read the resource pack list", "リソースパックの一覧を読めません");
+        gMessage = gDraft.error.empty() ? std::string{} : tr("Cannot read the resource pack list", "リソースパックの一覧を読めません", "无法读取资源包列表", "無法讀取資源包清單");
         gApplying = false;
         gPane = gAvailableIndex = gEnabledIndex = gAvailableScroll = gEnabledScroll = 0;
         gScene   = std::move(created);
@@ -175,7 +191,7 @@ void act(int action, int index = -1) {
             gDraft.active.erase(gDraft.active.begin() + gEnabledIndex);
             gEnabledIndex = std::min(gEnabledIndex, (int)gDraft.active.size() - 1);
         }
-        gMessage = tr("Press Done to apply", "「完了」で反映します");
+        gMessage = tr("Press Done to apply", "「完了」で反映します", "按“完成”应用", "按「完成」套用");
         return;
     }
     case MoveUp:
@@ -186,7 +202,7 @@ void act(int action, int index = -1) {
         std::swap(gDraft.active[gEnabledIndex], gDraft.active[to]);
         gEnabledIndex  = to;
         gEnabledScroll = std::max(0, gEnabledIndex - 3);
-        gMessage       = tr("Press Done to apply", "「完了」で反映します");
+        gMessage       = tr("Press Done to apply", "「完了」で反映します", "按“完成”应用", "按「完成」套用");
         return;
     }
     case Apply: {
@@ -199,7 +215,7 @@ void act(int action, int index = -1) {
             std::lock_guard lock(gMutex);
             gApplying = false;
             if (error.empty()) dismiss();
-            else gMessage = tr("Cannot apply the packs: ", "パックを反映できません: ") + error;
+            else gMessage = tr("Cannot apply the packs: ", "パックを反映できません: ", "无法应用资源包：", "無法套用資源包：") + error;
         });
         return;
     }
@@ -247,16 +263,16 @@ void draw(MinecraftUIRenderContext& ctx, float w, float h) {
     float      x = (w - width) * .5f, y = (h - height) * .5f;
     fill(0, 0, w, h, {.015f, .02f, .025f, .92f});
     fill(x, y, width, height, {.07f, .08f, .09f, 1.f});
-    text(x + 12, y + 9, width - 24, tr("Resource packs", "リソースパック"), 1.2f);
+    text(x + 12, y + 9, width - 24, tr("Resource packs", "リソースパック", "资源包", "資源包"), 1.2f);
     auto status = reloadText(resourceReloadStatus());
-    text(x + 12, y + 27, width - 24, status.empty() ? tr("Global resources, switched in the world", "グローバル リソースをワールドの中で切り替えます") : status,
+    text(x + 12, y + 27, width - 24, status.empty() ? tr("Global resources, switched in the world", "グローバル リソースをワールドの中で切り替えます", "在世界中切换全局资源", "在世界中切換全域資源") : status,
          .75f, {.65f, .76f, .70f, 1.f});
-    button(x + 12, y + 45, 150, tr("Open Java pack folder", "Java パックのフォルダ"), OpenFolder, !busy);
-    button(x + 168, y + 45, 120, tr("Reload resources", "読み込み直す"), Reload, !busy);
+    button(x + 12, y + 45, 150, tr("Open Java pack folder", "Java パックのフォルダ", "打开 Java 资源包文件夹", "開啟 Java 資源包資料夾"), OpenFolder, !busy);
+    button(x + 168, y + 45, 120, tr("Reload resources", "読み込み直す", "重新加载", "重新載入"), Reload, !busy);
     float top = y + 87, bottom = y + height - 91, col = (width - 34) / 2;
     int   count = std::max(1, (int)((bottom - top) / 32));
-    text(x + 12, y + 72, col, tr("Available", "利用可能"), .8f);
-    text(x + 22 + col, y + 72, col, tr("Active (top has priority)", "有効（上ほど優先）"), .8f);
+    text(x + 12, y + 72, col, tr("Available", "利用可能", "可用", "可用"), .8f);
+    text(x + 22 + col, y + 72, col, tr("Active (top has priority)", "有効（上ほど優先）", "已启用（越上越优先）", "已啟用（越上越優先）"), .8f);
     auto column = [&](std::vector<GlobalPack> const& rows, float cx, int which, int& scroll, int selection) {
         fill(cx, top, col, bottom - top, {.035f, .04f, .045f, 1.f});
         scroll = std::clamp(scroll, 0, std::max(0, (int)rows.size() - count));
@@ -270,7 +286,7 @@ void draw(MinecraftUIRenderContext& ctx, float w, float h) {
                 text(cx + 10, ry + 12, 18, row.java ? "J" : "B", .8f);
             }
             text(cx + 33, ry + 6, col - 39, shortText(row.name, (size_t)std::max(12.f, col / 6)), .78f);
-            text(cx + 33, ry + 18, col - 39, row.java ? tr("Java pack (Kiln)", "Java パック（Kiln）") : tr("Bedrock pack", "統合版パック"), .65f,
+            text(cx + 33, ry + 18, col - 39, row.java ? tr("Java pack (Kiln)", "Java パック（Kiln）", "Java 资源包（Kiln）", "Java 資源包（Kiln）") : tr("Bedrock pack", "統合版パック", "基岩版资源包", "基岩版資源包"), .65f,
                  {.6f, .66f, .65f, 1.f});
             gHits.push_back({cx, ry, col, 32, which == 0 ? SelectAvailable : SelectEnabled, i});
         }
@@ -280,14 +296,14 @@ void draw(MinecraftUIRenderContext& ctx, float w, float h) {
     column(gDraft.inactive, x + 12, 0, gAvailableScroll, gAvailableIndex);
     column(gDraft.active, x + 22 + col, 1, gEnabledScroll, gEnabledIndex);
     float by = y + height - 84;
-    button(x + 12, by, 120, gPane == 0 ? tr("Activate ->", "有効にする →") : tr("<- Deactivate", "← 無効にする"), Toggle, focused() && !busy);
-    button(x + width - 124, by, 52, tr("Up", "上へ"), MoveUp, gPane == 1 && gEnabledIndex > 0 && !busy);
-    button(x + width - 66, by, 52, tr("Down", "下へ"), MoveDown,
+    button(x + 12, by, 120, gPane == 0 ? tr("Activate ->", "有効にする →", "启用 →", "啟用 →") : tr("<- Deactivate", "← 無効にする", "← 停用", "← 停用"), Toggle, focused() && !busy);
+    button(x + width - 124, by, 52, tr("Up", "上へ", "上移", "上移"), MoveUp, gPane == 1 && gEnabledIndex > 0 && !busy);
+    button(x + width - 66, by, 52, tr("Down", "下へ", "下移", "下移"), MoveDown,
            gPane == 1 && gEnabledIndex >= 0 && gEnabledIndex + 1 < (int)gDraft.active.size() && !busy);
     if (auto* row = focused()) text(x + 12, y + height - 55, width - 24, shortText(row->description, (size_t)(width / 5.5f)), .7f, {.7f, .75f, .72f, 1.f});
-    button(x + 12, y + height - 27, 110, tr("Cancel", "キャンセル"), Cancel, !gApplying);
-    button(x + width - 138, y + height - 27, 126, busy ? tr("Applying...", "反映中…") : tr("Done", "完了"), Apply, !busy);
-    text(x + 132, y + height - 20, width - 280, tr("Tab: switch list / Space: toggle / F6: close", "Tab: 一覧切替 / Space: 有効切替 / F6: 閉じる"), .6f,
+    button(x + 12, y + height - 27, 110, tr("Cancel", "キャンセル", "取消", "取消"), Cancel, !gApplying);
+    button(x + width - 138, y + height - 27, 126, busy ? tr("Applying...", "反映中…", "正在应用…", "正在套用…") : tr("Done", "完了", "完成", "完成"), Apply, !busy);
+    text(x + 132, y + height - 20, width - 280, tr("Tab: switch list / Space: toggle / F6: close", "Tab: 一覧切替 / Space: 有効切替 / F6: 閉じる", "Tab：切换列表 / 空格：启用切换 / F6：关闭", "Tab：切換清單 / 空白鍵：啟用切換 / F6：關閉"), .6f,
          {.6f, .65f, .63f, 1.f});
     if (!gMessage.empty()) text(x + 12, y + height - 40, width - 24, shortText(gMessage, (size_t)(width / 5.5f)), .72f, {.9f, .8f, .55f, 1.f});
     ctx.flushImages({1.f, 1.f, 1.f, 1.f}, 1, HashedString{"ui_fillColor"});
@@ -375,6 +391,16 @@ void installPackPanel(PackPanelHost host) {
         bool down  = event.isDown();
         bool first = down && gHeld.insert(key).second;
         if (!down) gHeld.erase(key);
+        // F3+R reloads resources and F3+P opens this screen, as in Java Edition (Tessera uses the same keys)
+        if (!gVisible && down && gHeld.count(VK_F3) && !typing() && (key == 'R' || key == 'P')) {
+            if (first) {
+                if (key == 'R') {
+                    if (!resourceReloadBusy()) requestResourceReload();
+                } else openPanel();
+            }
+            event.cancel();
+            return;
+        }
         if (key == VK_F6 && (gVisible || !typing())) {
             if (first) {
                 if (gVisible) act(Cancel);

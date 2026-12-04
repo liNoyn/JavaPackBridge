@@ -89,6 +89,7 @@
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/block/Block.h"
 #include "mc/world/level/block/BlockType.h"
+#include "mc/world/level/block/actor/JukeboxBlockActor.h"
 #include "mc/world/level/block/actor/NoteBlockActor.h"
 #include "mc/world/level/block/NoteBlock.h"
 #include "mc/world/redstone/circuit/CircuitSystem.h"
@@ -122,6 +123,7 @@ struct ModelFace {
     int         cull = -1;
     int         tint = -1; // tint (grass, leaves etc.); none when -1
     bool        blend = false; // uses translucent pixels
+    bool        noShade = false; // Java "shade": false: no directional shading
 };
 
 struct Element {
@@ -260,7 +262,7 @@ struct Config {
 
 // Models read from one Java pack. Rendering threads may still point to them, so they are not discarded on replacement
 // Properties absent from Bedrock states and derived from neighbors (as written in the state table)
-enum class Dynamic : int { None = 0, Connection, Redstone, Piston, NoteBlock, Power };
+enum class Dynamic : int { None = 0, Connection, Redstone, Piston, NoteBlock, Power, Leaves, Jukebox, Door };
 
 struct ModelSet {
     std::string                                                                  pack;
@@ -476,6 +478,7 @@ bool Kiln::loadModels(std::vector<ModelInput> const& files, NativeBlockLayers co
                         for (int i = 0; i < 4; ++i) face.uv[i] = f["uv"][i].get<float>();
                         face.rot  = f.value("rot", 0);
                         face.tint = f.value("tint", -1);
+                        face.noShade = f.value("noshade", false);
                         face.blend = f.value("blend", false);
                         if (face.blend) model.translucent = true;
                         if (f.value("cutout", false)) model.cutout = true;
@@ -548,8 +551,12 @@ bool Kiln::loadModels(std::vector<ModelInput> const& files, NativeBlockLayers co
             if (state.find("jpb_extended=") != std::string::npos) return Dynamic::Piston;
             if (state.find("jpb_note=") != std::string::npos) return Dynamic::NoteBlock;
             if (state.find("jpb_power=") != std::string::npos) return Dynamic::Power;
+            if (state.find("jpb_distance=") != std::string::npos) return Dynamic::Leaves;
+            if (state.find("jpb_has_record=") != std::string::npos) return Dynamic::Jukebox;
             return Dynamic::None;
         };
+        // Bedrock keeps a door's hinge on the upper half and its facing and open state on the lower half
+        if (name.ends_with("_door") && name.find("trapdoor") == std::string::npos) set->dynamic.try_emplace(name, Dynamic::Door);
         for (auto const& [state, idx] : states) {
             if (auto dynamic = classify(state); dynamic != Dynamic::None)
                 set->dynamic.try_emplace(name, dynamic);
@@ -718,9 +725,11 @@ BlockInfo blockInfo(Block const& block) {
         info.set = set;
         info.translucent = set->translucent.count(name) > 0;
         info.cutout      = set->cutout.count(name) > 0;
-        if (auto variant = blockStates->second.find(state); variant != blockStates->second.end()) {
+        auto const d      = set->dynamic.find(name);
+        bool const forced = d != set->dynamic.end() && d->second == Dynamic::Door; // the state alone is not enough
+        if (auto variant = blockStates->second.find(state); !forced && variant != blockStates->second.end()) {
             info.variant = &set->variants[variant->second];
-        } else if (auto d = set->dynamic.find(name); d != set->dynamic.end()) {
+        } else if (d != set->dynamic.end()) {
             info.dynamic = d->second;
             info.states = &blockStates->second;
             auto properties = std::make_shared<BlockInfo::Properties>();
@@ -915,6 +924,89 @@ int rememberedPower(BlockSource& region, BlockPos const& p, bool active) {
     return gPower.get(&region.getLevel(), (int)region.getDimensionId(), p.x, p.y, p.z, active);
 }
 
+// The player's world. Chunk-building copies have no block entities and only a thin border of neighbours.
+BlockSource* liveRegion() {
+    if (auto ci = ll::service::getClientInstance()) return ci->getRegion();
+    return nullptr;
+}
+
+bool isLogLike(std::string_view name) {
+    return name.ends_with("_log") || name.ends_with("_wood") || name.ends_with("_stem") || name.ends_with("_hyphae")
+        || name == "minecraft:mangrove_roots" || name == "minecraft:muddy_mangrove_roots";
+}
+
+// Java leaves distance: steps to the nearest log through leaves (1-7, 7 when none is close).
+// Runs on chunk-building threads, so it reads the chunk copy being drawn, never the live world.
+int leavesDistance(BlockSource& region, BlockPos const& start) {
+    static constexpr int dx[6]{0, 0, 0, 0, -1, 1}, dy[6]{-1, 1, 0, 0, 0, 0}, dz[6]{0, 0, -1, 1, 0, 0};
+    std::vector<BlockPos>        frontier{start};
+    std::unordered_set<uint64_t> seen{posKey(start)};
+    for (int distance = 1; distance <= 6; ++distance) {
+        std::vector<BlockPos> next;
+        for (auto const& p : frontier)
+            for (int d = 0; d < 6; ++d) {
+                BlockPos const n{p.x + dx[d], p.y + dy[d], p.z + dz[d]};
+                if (!seen.insert(posKey(n)).second) continue;
+                auto const& name = region.getBlock(n).getTypeName();
+                if (isLogLike(name)) return distance;
+                if (name.ends_with("_leaves") || name.ends_with("leaves_flowered")) next.push_back(n);
+            }
+        frontier = std::move(next);
+        if (frontier.empty()) break;
+    }
+    return 7;
+}
+
+// Jukeboxes drawn with a has_record model, and the value they were drawn with (checked every second on the client thread)
+std::mutex                                                gWatchMutex;
+std::unordered_map<uint64_t, std::pair<BlockPos, bool>> gJukeboxes;
+
+bool readJukebox(BlockSource& region, BlockPos const& pos) {
+    if (region.getBlock(pos).getTypeName() != "minecraft:jukebox") return false;
+    auto* actor = region.getBlockEntity(pos);
+    if (!actor) return false;
+    return !static_cast<JukeboxBlockActor*>(actor)->mRecord->isNull();
+}
+
+// Chunk-building threads only read what the client thread last saw; tickWatchedBlocks() fills it in
+// and redraws the jukebox when the value differs from the one it was drawn with.
+bool jukeboxHasRecord(BlockPos const& pos) {
+    std::lock_guard lock(gWatchMutex);
+    auto [it, added] = gJukeboxes.try_emplace(posKey(pos), pos, false);
+    return it->second.second;
+}
+
+// Called once a frame on the client thread: redraw jukeboxes whose disc changed since they were drawn.
+void tickWatchedBlocks() {
+    static int frame = 0;
+    if (++frame % 30) return;
+    auto* region = liveRegion();
+    if (!region) return;
+    std::vector<BlockPos> changed;
+    {
+        std::lock_guard lock(gWatchMutex);
+        if (gJukeboxes.size() > 4096) gJukeboxes.clear();
+        for (auto it = gJukeboxes.begin(); it != gJukeboxes.end();) {
+            auto const& p = it->second.first;
+            bool const  drawn = it->second.second;
+            if (region->getBlock(p).getTypeName() != "minecraft:jukebox") {
+                it = gJukeboxes.erase(it);
+                continue;
+            }
+            bool const now = readJukebox(*region, p);
+            if (now != drawn) {
+                it->second.second = now;
+                changed.push_back(p);
+            }
+            ++it;
+        }
+    }
+    for (auto const& p : changed) {
+        auto const& block = region->getBlock(p);
+        region->fireBlockChanged(p, 0, block, block, 0, BlockChangedEventTarget::SelfBlock, nullptr, nullptr);
+    }
+}
+
 // Look at neighbors to decide this block's shape (model candidates)
 Variant const* resolve(BlockInfo const& info, Block const& block, BlockPos const& pos, BlockSource* region) {
     if (info.variant || info.dynamic == Dynamic::None) return info.variant;
@@ -957,6 +1049,28 @@ Variant const* resolve(BlockInfo const& info, Block const& block, BlockPos const
         for (auto const& [k, v] : *info.base)
             if (k == "sculk_sensor_phase") active = v == "1";
         pairs.emplace_back("jpb_power", std::to_string(rememberedPower(*live, pos, active)));
+    } else if (info.dynamic == Dynamic::Door) {
+        // Take the values each half lacks from the other half
+        bool const upper = std::ranges::any_of(pairs, [](auto const& p) { return p.first == "upper_block_bit" && p.second == "1"; });
+        auto const& other = region->getBlock(BlockPos{pos.x, pos.y + (upper ? -1 : 1), pos.z});
+        if (other.getTypeName() == block.getTypeName()) {
+            auto const otherState = bedrockStateKey(other.mSerializationId.get());
+            auto       valueOf    = [&](std::string const& key) -> std::optional<std::string> {
+                auto at = otherState.find(key + "=");
+                if (at == std::string::npos) return std::nullopt;
+                at += key.size() + 1;
+                return otherState.substr(at, otherState.find(',', at) - at);
+            };
+            for (auto& [k, v] : pairs) {
+                bool const fromLower = k == "open_bit" || k == "minecraft:cardinal_direction" || k == "direction";
+                if ((upper && fromLower) || (!upper && k == "door_hinge_bit"))
+                    if (auto value = valueOf(k)) v = *value;
+            }
+        }
+    } else if (info.dynamic == Dynamic::Leaves) {
+        pairs.emplace_back("jpb_distance", std::to_string(leavesDistance(*region, pos)));
+    } else if (info.dynamic == Dynamic::Jukebox) {
+        pairs.emplace_back("jpb_has_record", jukeboxHasRecord(pos) ? "true" : "false");
     } else if (info.dynamic == Dynamic::NoteBlock) {
         // Instrument comes from the block below (and above); pitch and playing state from the block entity
         static constexpr char const* instruments[]{
@@ -1259,6 +1373,18 @@ LL_TYPE_INSTANCE_HOOK(JpbVertexHook, ll::memory::HookPriority::Normal, Tessellat
             {f.uv[0], f.uv[1], f.uv[2], f.uv[3]}, {(float)a._u0, (float)a._v0, (float)a._u1, (float)a._v1});
         auto& uv = reinterpret_cast<std::optional<glm::vec2> (&)[3]>(mNextUV)[0];
         uv = glm::vec2(mapped[0], mapped[1]);
+        // Java "shade": false: undo the per-direction darkening the box renderer baked into the vertex colour.
+        if (f.noShade) {
+            auto& color = reinterpret_cast<std::optional<uint>&>(mNextColor);
+            if (color) {
+                static constexpr float kShade[6]{0.5f, 1.0f, 0.8f, 0.8f, 0.6f, 0.6f}; // down up north south west east
+                float const k = 1.0f / kShade[trace.facing];
+                uint        c = *color, out = c & 0xff000000u;
+                for (int s = 0; s < 24; s += 8)
+                    out |= (uint)std::min(255.0f, (float)((c >> s) & 0xffu) * k + 0.5f) << s;
+                color = out;
+            }
+        }
         if (uv && (uv->x < a._u0 - 1e-5f || uv->x > a._u1 + 1e-5f
             || uv->y < a._v0 - 1e-5f || uv->y > a._v1 + 1e-5f)
             && jpb::gUvReports.load(std::memory_order_relaxed) < 64

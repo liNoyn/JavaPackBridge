@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Elements with `"shade": false` are drawn without Bedrock's directional shading.
+- Leaves `distance`, jukebox `has_record`, and door states that Bedrock keeps on the other half are now derived while drawing, when a pack's blockstate file uses them.
+- Java water textures are also written to Bedrock's grey water images, and flow textures are rearranged to Bedrock's layout.
+- F3+R reloads resources and F3+P opens the resource pack screen. The screen is translated into Simplified and Traditional Chinese.
 - The block state table now ships with the mod. It is generated from Chunker's mappings (MIT), so the ViaBedrock `blockstate_mappings.json` (GPL) no longer has to be downloaded. Blocks added after 1.21 (sulfur, cinnabar, poplar, wool and concrete stairs) are now mapped. A few states map differently from the old table: hopper enabled/disabled, idle levers, leaves (no longer all treated as decaying), crafters, scaffolding, bells, TNT and some crop ages. Idle floor levers were checked in game and now match the Bedrock look.
 - Renamed the mod from JavaPackBridge to Kiln. Kiln copies the old packs folder and settings on first start and stays off while the old mod is still enabled. Pack UUIDs are unchanged.
 - Generated packs are placed with long (`\\?\`) paths, so packs with deep folders no longer fail to copy into long game folders.

@@ -11,12 +11,12 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 ## What it handles
 
 - Block models from `blockstates` and `models`: variants, multipart, weighted random models, element rotations, `uvlock`
-- Java face UVs, tinting, cutout and translucent faces
+- Java face UVs, tinting, cutout and translucent faces, and `"shade": false` elements
 - Animated block textures (frame order, timing and interpolation)
 - Texture-only packs: changed textures are placed at the matching Bedrock texture paths
 - Stacking several packs, including overlays, `filter.block` and nested ZIPs
 - [Respackopts](https://modrinth.com/mod/respackopts) conditional files, configured with a JSON file
-- Block states that Bedrock does not have, derived while drawing: connections, redstone, pistons, note blocks, sculk sensors and target blocks
+- Block states that Bedrock does not have, derived while drawing: connections, redstone, pistons, note blocks, sculk sensors, target blocks, leaves `distance`, jukebox `has_record`, and door values that Bedrock stores on only one half
 - Block items (inventory, held, dropped) keep their 3D Bedrock shape
 
 ## Requirements
@@ -38,7 +38,7 @@ Remove the old `mods/JavaPackBridge` folder (or disable that mod) before startin
 
 ### Switching packs inside a world
 
-Press **F6** in a world to open the resource pack screen. It lists the same global resource packs as Settings → Global Resources. Move packs between **Available** and **Active** (Space), order the active ones (top has priority), and press **Done**. The game reloads its resources without leaving the world; the choice is saved for the next start. **Reload resources** reloads the current packs.
+Press **F6** (or **F3+P**) in a world to open the resource pack screen. It lists the same global resource packs as Settings → Global Resources. Move packs between **Available** and **Active** (Space), order the active ones (top has priority), and press **Done**. The game reloads its resources without leaving the world; the choice is saved for the next start. **Reload resources** (or **F3+R**) reloads the current packs. The screen follows the system language (English, Japanese, Simplified and Traditional Chinese).
 
 Java packs are converted at startup, so a pack newly dropped into the `packs` folder appears after the next launch.
 
@@ -52,11 +52,14 @@ Java packs are converted at startup, so a pack newly dropped into the `packs` fo
 ## Limitations
 
 - Converts Java blocks, block textures, and flat icons for mapped vanilla items. For Java 1.21.4 item definitions, static generated models, composites of those models, and constant RGB tints can be baked into a Bedrock item texture. Item 3D geometry, runtime item conditions, entity models, GUI, fonts, sounds, shaders, and mod-specific extensions remain unsupported.
-- Switching packs inside a world is new and has been tested on few setups. Adding a pack shows the game's own loading screen for about 20 seconds; removing one takes about 2 seconds. Restart the game if textures look wrong after a switch.
+- Switching packs inside a world is new and has been tested on few setups. Adding a pack shows the game's own loading screen for about 20 seconds; removing one takes about 2 seconds. Restart the game if textures look wrong after a switch. After a switch, block light (torches, glowstone) is missing until you leave and rejoin the world.
 - On Bedrock 1.26.60.05, switching worlds in the same session can crash with converted Bedrock packs. The crash reproduced with a converted Faithful 32x pack active and the mod unloaded. The same worlds switched successfully with their resource packs removed. The underlying cause is still unknown.
 - Offline checks against 105 distributed packs found problems that are still open:
   - some packs reference textures or models absent from both the selected packs and vanilla,
   - faces with out-of-range texture coordinates are clipped to the tile and may look different.
+- Java `light_emission` on model elements is not drawn: the light that reaches the screen does not come from the per-vertex value Kiln can change.
+- Java water textures are written to Bedrock's grey water images, but the game kept its own water textures in testing.
+- A jukebox's model updates within about half a second after a disc is inserted or removed; this has not been checked in game yet.
 - Not every converted block has been checked in game.
 
 ## Build

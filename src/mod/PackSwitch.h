@@ -37,6 +37,9 @@ void        requestResourceReload();
 bool        resourceReloadBusy();
 std::string resourceReloadStatus();
 
+// Client thread, once a frame: redraws blocks whose look depends on block entity data.
+void tickWatchedBlocks();
+
 void installPackSwitch();
 void uninstallPackSwitch();
 

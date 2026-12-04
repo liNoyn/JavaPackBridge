@@ -624,6 +624,7 @@ struct Face {
     int         rot = 0;
     std::string cull; // empty means none
     int         tint = -1;
+    bool        noShade = false; // element "shade": false (no directional shading)
     bool        blend  = false; // uses translucent pixels (Bedrock draws it in a layer that supports blending)
     bool        cutout = false; // uses transparent pixels (Bedrock draws it in an alpha-tested layer)
 };
@@ -1294,6 +1295,7 @@ public:
                         if (isFace(c)) face.cull = c;
                     }
                     face.tint         = f.value("tintindex", -1);
+                    face.noShade      = !e.value("shade", true);
                     el.faces[fname] = face;
                 }
             }
@@ -1606,6 +1608,35 @@ std::unordered_map<std::string, std::string> loadBedrockTerrain(fs::path const& 
     return result;
 }
 
+// Java flow textures (water_flow, lava_flow) and Bedrock's differ in layout. Each Bedrock frame repeats one tile
+// 2x2; that tile is the middle half of the Java frame with its halves swapped (found by Tessera, LGPL-3.0, and checked
+// against the vanilla images). The input is a vertical strip of square frames.
+std::string javaFlowToBedrock(std::string const& png) {
+    int  w = 0, h = 0, ch = 0;
+    auto px = stbi_load_from_memory(reinterpret_cast<stbi_uc const*>(png.data()), (int)png.size(), &w, &h, &ch, 4);
+    if (!px) return {};
+    if (w < 4 || w % 4 || h % w) {
+        stbi_image_free(px);
+        return {};
+    }
+    int const half = w / 2, quarter = w / 4;
+    std::vector<unsigned char> out(size_t(w) * h * 4);
+    for (int k = 0; k < h / w; ++k)
+        for (int y = 0; y < w; ++y)
+            for (int x = 0; x < w; ++x) {
+                int const sx = quarter + (x % half + quarter) % half;
+                int const sy = quarter + (y % half + quarter) % half;
+                std::memcpy(&out[((size_t(k) * w + y) * w + x) * 4], &px[((size_t(k) * w + sy) * w + sx) * 4], 4);
+            }
+    stbi_image_free(px);
+    std::string result;
+    stbi_write_png_to_func(
+        [](void* ctx, void* data, int size) { static_cast<std::string*>(ctx)->append(static_cast<char*>(data), size); },
+        &result, w, h, 4, out.data(), w * 4
+    );
+    return result;
+}
+
 std::string layoutPng(std::string const& png, int deg, FrameLayout const* layout) {
     int  w = 0, h = 0, ch = 0;
     auto px = stbi_load_from_memory(reinterpret_cast<stbi_uc const*>(png.data()), (int)png.size(), &w, &h, &ch, 4);
@@ -1742,6 +1773,7 @@ ojson faceJson(Face const& f) {
     j["rot"]  = f.rot;
     j["cull"] = f.cull.empty() ? ojson(nullptr) : ojson(f.cull);
     j["tint"] = f.tint;
+    if (f.noShade) j["noshade"] = true;
     if (f.blend) j["blend"] = true;
     if (f.cutout) j["cutout"] = true;
     return j;
@@ -1896,6 +1928,7 @@ public:
             // replace the pixels outside that area with the atlas border.
             std::map<std::string, std::string> cullByFace;
             bool canMerge = true;
+            Face const* shading = nullptr; // merged faces must agree on shading
             for (auto i : idx) {
                 auto const& el = m.elements[i];
                 for (int a : {0, 2})
@@ -1903,6 +1936,8 @@ public:
                 for (auto const& [name, face] : el.faces) {
                     auto [entry, inserted] = cullByFace.try_emplace(name, face.cull);
                     if (!inserted && entry->second != face.cull) canMerge = false;
+                    if (!shading) shading = &face;
+                    else if (face.noShade != shading->noShade) canMerge = false;
                 }
             }
             if (!canMerge) continue;
@@ -1927,6 +1962,7 @@ public:
                 f.tex  = store(canvas, R);
                 f.tint = tint;
                 f.cull = cullByFace.at(isDown ? "down" : "up");
+                f.noShade = shading && shading->noShade;
                 if (isDown) f.uv[0] = out.from[0], f.uv[1] = 16 - out.to[2], f.uv[2] = out.to[0], f.uv[3] = 16 - out.from[2];
                 else f.uv[0] = out.from[0], f.uv[1] = out.from[2], f.uv[2] = out.to[0], f.uv[3] = out.to[2];
                 for (size_t p = 3; p < canvas.size(); p += 4) {
@@ -2155,8 +2191,25 @@ ConvertResult convertPack(ConvertOptions const& opt) {
         std::vector<std::pair<std::map<std::string, std::string>, std::map<std::string, std::string>>> combos{
             {{}, baseProps}
         };
-        if (auto vp = virtualProps.find(jname); vp != virtualProps.end()) {
-            for (auto& [prop, values] : vp->second) {
+        // Properties only some packs use; derived while drawing when the pack's blockstate file reads them
+        auto mentions = [&](std::string const& prop) {
+            for (auto const& def : bit->second) {
+                for (auto const& [selector, _] : def.variants)
+                    if (selector.find(prop + "=") != std::string::npos) return true;
+                for (auto const& part : def.parts)
+                    if (part.when.dump().find("\"" + prop + "\"") != std::string::npos) return true;
+            }
+            return false;
+        };
+        std::vector<std::pair<std::string, std::vector<std::string>>> extraProps;
+        if (auto vp = virtualProps.find(jname); vp != virtualProps.end()) extraProps = vp->second;
+        // Leaves: distance to the nearest log (Java shows decay with it; Bedrock does not store it)
+        if (jname.ends_with("_leaves") && mentions("distance"))
+            extraProps.push_back({"distance", {"1", "2", "3", "4", "5", "6", "7"}});
+        // Jukebox: whether a disc is inside (a block entity value in Bedrock)
+        if (jname == "minecraft:jukebox" && mentions("has_record")) extraProps.push_back({"has_record", {"false", "true"}});
+        if (!extraProps.empty()) {
+            for (auto& [prop, values] : extraProps) {
                 decltype(combos) next;
                 for (auto& [extra, props] : combos)
                     for (auto& v : values) {
@@ -2389,7 +2442,14 @@ ConvertResult convertPack(ConvertOptions const& opt) {
     // Texture-only overrides: place the Java textures the pack changed at the matching Bedrock texture paths
     std::map<TileIndex, std::pair<std::string, NativeTile>> nativeAnimations;
     if (opt.textureMap) {
-        for (auto& [brel, cands] : *opt.textureMap) {
+        // Bedrock draws water with the grey (biome-tinted) images; Java's water images are grey as well.
+        auto destinations = *opt.textureMap;
+        for (auto [bedrock, java] : {std::pair{"textures/blocks/water_still_grey", "block/water_still"},
+                 std::pair{"textures/blocks/water_flow_grey", "block/water_flow"}}) {
+            auto& cands = destinations[bedrock];
+            if (std::ranges::find(cands, java) == cands.end()) cands.insert(cands.begin(), java);
+        }
+        for (auto& [brel, cands] : destinations) {
             if (brel.starts_with("textures/items/")) {
                 auto candidate = std::ranges::find_if(cands, [](auto const& name) { return name.starts_with("item/"); });
                 if (candidate != cands.end()) {
@@ -2424,6 +2484,14 @@ ConvertResult convertPack(ConvertOptions const& opt) {
                     continue;
                 }
                 png = std::move(strip);
+            }
+            if (full == "minecraft:block/water_flow" || full == "minecraft:block/lava_flow") {
+                auto flow = javaFlowToBedrock(png);
+                if (flow.empty()) {
+                    conv.note("Cannot convert the flow texture layout: " + full);
+                    continue;
+                }
+                png = std::move(flow);
             }
             if (!writeFile(opt.outPack / fs::u8path(brel + ".png"), png)) continue;
             ++r.overridden;

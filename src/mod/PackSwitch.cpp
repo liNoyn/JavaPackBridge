@@ -171,6 +171,7 @@ LL_TYPE_INSTANCE_HOOK(
 
 LL_TYPE_INSTANCE_HOOK(JpbEndFrameHook, ll::memory::HookPriority::Normal, MinecraftGame, &MinecraftGame::endFrame, void) {
     origin();
+    tickWatchedBlocks();
     int const stage = gStage.load(std::memory_order_acquire);
     gWaited         = stage == 0 ? 0 : gWaited + 1;
     if (stage != 0 && gWaited % 60 == 0) trace("waiting: stage=" + std::to_string(stage) + " frames=" + std::to_string(gWaited));
