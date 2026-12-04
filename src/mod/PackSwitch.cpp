@@ -390,6 +390,8 @@ std::string resourceReloadStatus() {
     return gStatus;
 }
 
+void debugTrace(std::string const& text) { trace(text); }
+
 void installPackSwitch() {
     if (gInstalled) return;
     JpbCreateAtlasHook::hook();

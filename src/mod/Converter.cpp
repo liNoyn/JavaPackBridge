@@ -1,8 +1,10 @@
 #include "mod/Converter.h"
 #include "mod/Respackopts.h"
+#include "mod/Ctm.h"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -2060,6 +2062,234 @@ std::string textureMapInputStamp(fs::path const& java, fs::path const& bedrock) 
     return sha1Hex(manifest);
 }
 
+// ------------------------------------------------------------------ connected textures (OptiFine CTM)
+
+namespace {
+struct CtmSource {
+    std::string              file; // properties path
+    ctm::Rule                rule;
+    std::vector<std::string> images; // tile image paths in the pack; empty keeps the face texture
+    std::vector<std::string> generated; // PNG data for tiles built here (ctm_compact)
+    std::set<std::string>    blocks;  // Java block names without namespace
+    std::set<std::string>    tiles;   // Java texture ids
+    bool                     connectTile = true;
+    int                      weight = 0;
+};
+
+std::string trimText(std::string s) {
+    auto ws = [](unsigned char c) { return std::isspace(c) != 0; };
+    while (!s.empty() && ws(s.back())) s.pop_back();
+    size_t i = 0;
+    while (i < s.size() && ws(s[i])) ++i;
+    return s.substr(i);
+}
+
+std::vector<std::string> splitWords(std::string const& s) {
+    std::vector<std::string> out;
+    std::istringstream in(s);
+    for (std::string w; in >> w;) out.push_back(w);
+    return out;
+}
+
+std::map<std::string, std::string> readProperties(std::string const& text) {
+    std::map<std::string, std::string> out;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        line = trimText(line);
+        if (line.empty() || line[0] == '#' || line[0] == '!') continue;
+        auto eq = line.find_first_of("=:");
+        if (eq == std::string::npos) continue;
+        auto key = trimText(line.substr(0, eq)), value = trimText(line.substr(eq + 1));
+        std::string unescaped;
+        for (size_t i = 0; i < value.size(); ++i) {
+            if (value[i] == '\\' && i + 1 < value.size()) ++i;
+            unescaped += value[i];
+        }
+        out[key] = unescaped;
+    }
+    return out;
+}
+
+// Tile name -> image path in the pack (empty for <default>/<skip>)
+std::vector<std::string> ctmTilePaths(std::string const& list, std::string const& dir) {
+    std::vector<std::string> out;
+    for (auto const& token : splitWords(list)) {
+        if (token == "<skip>" || token == "<default>") {
+            out.emplace_back();
+            continue;
+        }
+        if (auto dash = token.find('-'); dash != std::string::npos && dash > 0
+            && std::all_of(token.begin(), token.end(), [](char c) { return std::isdigit((unsigned char)c) || c == '-'; })) {
+            int from = std::atoi(token.c_str()), to = std::atoi(token.c_str() + dash + 1);
+            for (int i = from; i <= to && i - from < 256; ++i) out.push_back(dir + std::to_string(i) + ".png");
+            continue;
+        }
+        auto name = token;
+        if (name.ends_with(".png")) name.resize(name.size() - 4);
+        if (name.starts_with("~/")) out.push_back("assets/minecraft/optifine/" + name.substr(2) + ".png");
+        else if (auto colon = name.find(':'); colon != std::string::npos)
+            out.push_back("assets/" + name.substr(0, colon) + "/" + name.substr(colon + 1) + ".png");
+        else if (name.find('/') != std::string::npos) out.push_back("assets/minecraft/" + name + ".png");
+        else out.push_back(dir + name + ".png");
+    }
+    return out;
+}
+
+// Builds the 47 tiles from a 5-tile compact set (quadrants of the compact tiles)
+std::vector<std::string> expandCompact(std::vector<std::optional<std::string>> const& pngs) {
+    struct Image {
+        int w = 0, h = 0;
+        std::vector<unsigned char> px;
+    };
+    std::vector<Image> images;
+    for (auto const& png : pngs) {
+        if (!png) return {};
+        Image img;
+        int   ch = 0;
+        auto* data = stbi_load_from_memory(reinterpret_cast<stbi_uc const*>(png->data()), (int)png->size(), &img.w, &img.h, &ch, 4);
+        if (!data) return {};
+        img.h = std::min(img.h, img.w); // first frame of an animated tile
+        img.px.assign(data, data + size_t(img.w) * img.h * 4);
+        stbi_image_free(data);
+        images.push_back(std::move(img));
+    }
+    int w = images[0].w, h = images[0].h;
+    for (auto const& img : images)
+        if (img.w != w || img.h != h) return {};
+    auto reps = ctm::representativeConnections();
+    std::vector<std::string> out;
+    for (int tile = 0; tile < 47; ++tile) {
+        std::vector<unsigned char> px(size_t(w) * h * 4);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                bool left = x < w / 2, top = y < h / 2;
+                int  quadrant = left ? (top ? 0 : 1) : (top ? 3 : 2);
+                auto const& src = images[ctm::compactQuadrantTile(quadrant, reps[tile])];
+                std::memcpy(&px[(size_t(y) * w + x) * 4], &src.px[(size_t(y) * w + x) * 4], 4);
+            }
+        std::string result;
+        stbi_write_png_to_func(
+            [](void* ctx, void* data, int size) { static_cast<std::string*>(ctx)->append(static_cast<char*>(data), size); },
+            &result, w, h, 4, px.data(), w * 4
+        );
+        out.push_back(std::move(result));
+    }
+    return out;
+}
+
+std::vector<CtmSource> readCtmRules(Layered& src, std::vector<std::string>& notes) {
+    std::vector<CtmSource> rules;
+    std::vector<std::string> files;
+    for (auto const* root : {"assets/minecraft/optifine/ctm/", "assets/minecraft/mcpatcher/ctm/"})
+        for (auto& p : src.list(root))
+            if (p.ends_with(".properties")) files.push_back(p);
+    for (auto const& file : files) {
+        auto text = src.read(file);
+        if (!text) continue;
+        auto props = readProperties(*text);
+        CtmSource rule;
+        rule.file = file;
+        auto dir  = file.substr(0, file.rfind('/') + 1);
+        auto base = file.substr(dir.size());
+        base.resize(base.size() - std::string(".properties").size());
+        auto get = [&](char const* key) {
+            auto it = props.find(key);
+            return it == props.end() ? std::string{} : it->second;
+        };
+        auto method = get("method");
+        if (method.empty()) method = "ctm";
+        bool compact = false;
+        if (method == "ctm" || method == "glass") rule.rule.method = ctm::Method::Ctm;
+        else if (method == "ctm_compact") rule.rule.method = ctm::Method::Ctm, compact = true;
+        else if (method == "horizontal" || method == "bookshelf") rule.rule.method = ctm::Method::Horizontal;
+        else if (method == "vertical") rule.rule.method = ctm::Method::Vertical;
+        else if (method == "horizontal+vertical" || method == "h+v") rule.rule.method = ctm::Method::HorizontalVertical;
+        else if (method == "vertical+horizontal" || method == "v+h") rule.rule.method = ctm::Method::VerticalHorizontal;
+        else if (method == "top" || method == "sandstone") rule.rule.method = ctm::Method::Top;
+        else if (method == "random") rule.rule.method = ctm::Method::Random;
+        else if (method == "repeat" || method == "pattern") rule.rule.method = ctm::Method::Repeat;
+        else if (method == "fixed" || method == "static") rule.rule.method = ctm::Method::Fixed;
+        else {
+            notes.push_back("Connected textures: method " + method + " is not supported: " + file);
+            continue;
+        }
+        for (auto const& name : splitWords(get("matchBlocks"))) {
+            std::vector<std::string> parts;
+            std::string part;
+            std::istringstream in(name);
+            while (std::getline(in, part, ':'))
+                if (part.find('=') == std::string::npos) parts.push_back(part);
+            if (parts.size() == 2 && parts[0] != "minecraft") continue;
+            if (!parts.empty()) rule.blocks.insert(parts.back());
+        }
+        for (auto name : splitWords(get("matchTiles"))) {
+            if (name.starts_with("minecraft:")) name = name.substr(10);
+            if (name.find(':') != std::string::npos) {
+                rule.tiles.insert(name);
+                continue;
+            }
+            if (name.find('/') == std::string::npos) name = "block/" + name;
+            if (name.starts_with("blocks/")) name = "block/" + name.substr(7);
+            if (name.starts_with("textures/")) name = name.substr(9);
+            rule.tiles.insert("minecraft:" + name);
+        }
+        if (rule.blocks.empty() && rule.tiles.empty()) {
+            if (base.starts_with("block_")) rule.blocks.insert(base.substr(6));
+            else rule.tiles.insert("minecraft:block/" + base);
+        }
+        rule.images = ctmTilePaths(get("tiles"), dir);
+        if (auto faces = get("faces"); !faces.empty()) {
+            rule.rule.faces = 0;
+            for (auto const& f : splitWords(faces)) {
+                if (f == "bottom" || f == "down") rule.rule.faces |= 1;
+                else if (f == "top" || f == "up") rule.rule.faces |= 2;
+                else if (f == "north") rule.rule.faces |= 4;
+                else if (f == "south") rule.rule.faces |= 8;
+                else if (f == "west") rule.rule.faces |= 16;
+                else if (f == "east") rule.rule.faces |= 32;
+                else if (f == "sides") rule.rule.faces |= 60;
+                else if (f == "all") rule.rule.faces |= 63;
+            }
+        }
+        auto connect = get("connect");
+        rule.connectTile = connect.empty() ? !rule.tiles.empty() && rule.blocks.empty() : connect == "tile";
+        rule.rule.innerSeams = get("innerSeams") == "true";
+        rule.weight = std::atoi(get("weight").c_str());
+        rule.rule.width = std::max(1, std::atoi(get("width").c_str()));
+        rule.rule.height = std::max(1, std::atoi(get("height").c_str()));
+        for (auto const& w : splitWords(get("weights"))) rule.rule.weights.push_back(std::atoi(w.c_str()));
+        if (compact) {
+            if (rule.images.size() < 5) {
+                notes.push_back("Connected textures: ctm_compact needs 5 tiles: " + file);
+                continue;
+            }
+            std::vector<std::optional<std::string>> pngs;
+            for (int i = 0; i < 5; ++i) pngs.push_back(rule.images[i].empty() ? std::nullopt : src.read(rule.images[i]));
+            rule.generated = expandCompact(pngs);
+            if (rule.generated.size() != 47) {
+                notes.push_back("Connected textures: cannot read the compact tiles: " + file);
+                continue;
+            }
+            rule.images.assign(47, std::string{});
+        }
+        size_t need = rule.rule.method == ctm::Method::Ctm ? 47
+                    : rule.rule.method == ctm::Method::Horizontal || rule.rule.method == ctm::Method::Vertical ? 4
+                    : rule.rule.method == ctm::Method::HorizontalVertical || rule.rule.method == ctm::Method::VerticalHorizontal ? 7
+                    : rule.rule.method == ctm::Method::Repeat ? size_t(rule.rule.width * rule.rule.height)
+                    : 1;
+        size_t have = compact ? 47 : rule.images.size();
+        if (have < need) {
+            notes.push_back("Connected textures: not enough tiles (" + std::to_string(have) + " of " + std::to_string(need) + "): " + file);
+            continue;
+        }
+        rules.push_back(std::move(rule));
+    }
+    // Higher weight first, then by file name (OptiFine order)
+    std::stable_sort(rules.begin(), rules.end(), [](auto const& a, auto const& b) { return a.weight > b.weight; });
+    return rules;
+}
+} // namespace
+
 ConvertResult convertPack(ConvertOptions const& opt) {
     ConvertResult r;
     Layered       src;
@@ -2097,6 +2327,15 @@ ConvertResult convertPack(ConvertOptions const& opt) {
     }
 
     Converter conv(src, opt.keyTag);
+    // Connected textures force the blocks they match into conversion (Kiln draws them)
+    std::vector<std::string> ctmNotes;
+    auto ctmRules = readCtmRules(src, ctmNotes);
+    for (auto& n : ctmNotes) conv.note(std::move(n));
+    std::set<std::string> ctmTileKeys;
+    for (auto const& rule : ctmRules)
+        for (auto const& tile : rule.tiles) ctmTileKeys.insert(conv.texKey(tile));
+    std::map<std::string, std::set<std::string>> blockTiles; // Java block -> CTM texture keys its models use
+    std::set<std::string> ctmDrawn; // "minecraft:name": vanilla models kept for connected textures
     // List of block names (pack and vanilla)
     std::set<std::string> names;
     for (auto& p : src.list("assets/minecraft/blockstates/")) {
@@ -2132,8 +2371,23 @@ ConvertResult convertPack(ConvertOptions const& opt) {
                 conv.note("Cannot convert the model; showing the Bedrock version: minecraft:" + n);
             continue;
         }
+        bool ctmForced = std::ranges::any_of(ctmRules, [&](auto const& rule) { return rule.blocks.contains(n); });
+        if (!ctmTileKeys.empty()) {
+            auto scan = [&](std::vector<Model> const& models) {
+                for (auto const& model : models)
+                    for (auto const& el : model.elements)
+                        for (auto const& [_, face] : el.faces)
+                            if (ctmTileKeys.contains(face.tex)) blockTiles[n].insert(face.tex);
+            };
+            for (auto const& def : definitions) {
+                for (auto const& [_, models] : def.variants) scan(models);
+                for (auto const& part : def.parts) scan(part.options);
+            }
+            ctmForced |= blockTiles.contains(n);
+        }
+        if (ctmForced) ctmDrawn.insert("minecraft:" + n);
         // Blocks left at vanilla are handled by Bedrock
-        if (!(conv.stateInPack || conv.hit)) {
+        if (!(conv.stateInPack || conv.hit || ctmForced)) {
             ++r.skipped;
             continue;
         }
@@ -2269,7 +2523,8 @@ ConvertResult convertPack(ConvertOptions const& opt) {
         auto ref = index.find(ik);
         if (ref == index.end()) {
             ref = index.emplace(std::move(ik), modelPlans.size()).first;
-            bool inherited = !selected->fromPack && std::ranges::all_of(groups, [](auto const* group) {
+            // Vanilla fallbacks give way to Bedrock's own block, except where connected textures need Kiln to draw it
+            bool inherited = !selected->fromPack && !ctmDrawn.contains(jname) && std::ranges::all_of(groups, [](auto const* group) {
                 return std::ranges::none_of(*group, [](Model const& model) { return model.fromPack; });
             });
             modelPlans.push_back({std::move(groups), multipart, inherited});
@@ -2577,6 +2832,73 @@ ConvertResult convertPack(ConvertOptions const& opt) {
     ojson bedrock = ojson::object();
     for (auto& [name, states] : bedrockSorted) bedrock[name] = std::move(states);
 
+    // Connected texture rules and their tile images
+    ojson ctmJson = ojson::array();
+    if (!ctmRules.empty()) {
+        std::map<std::string, std::set<std::string>> bedrockNames; // Java block -> drawn Bedrock blocks
+        for (auto const& [bkey, jv] : table->items()) {
+            if (!jv.is_string()) continue;
+            auto jname = parseState(jv.get<std::string>()).first;
+            auto bname = parseState(bkey).first;
+            if (bedrockSorted.contains(bname) && jname.starts_with("minecraft:")) bedrockNames[jname.substr(10)].insert(bname);
+        }
+        std::map<std::string, std::string> tileKeys; // image path or generated id -> atlas key
+        auto tileKey = [&](std::string const& id, std::optional<std::string> png) -> std::string {
+            if (auto it = tileKeys.find(id); it != tileKeys.end()) return it->second;
+            auto& key = tileKeys[id];
+            if (!png) png = src.read(id);
+            if (!png) {
+                conv.note("Connected textures: missing tile " + id);
+                return key;
+            }
+            auto hash = sha1Hex(id);
+            key       = "jpb" + opt.keyTag + "_ctm_" + hash;
+            auto rel  = "textures/jpb/" + opt.keyTag + "/ctm/" + hash;
+            writeFile(opt.outPack / fs::u8path(rel + ".png"), *png);
+            data[key] = {{"textures", rel}};
+            ++r.textures;
+            return key;
+        };
+        for (auto const& rule : ctmRules) {
+            ojson j;
+            std::set<std::string> blocks, connectBlocks, tiles;
+            for (auto const& b : rule.blocks)
+                if (auto it = bedrockNames.find(b); it != bedrockNames.end()) blocks.insert(it->second.begin(), it->second.end());
+            for (auto const& t : rule.tiles) {
+                auto key = conv.texKey(t);
+                if (auto it = rename.find(key); it != rename.end()) key = it->second;
+                tiles.insert(key);
+                for (auto const& [block, keys] : blockTiles)
+                    if (keys.contains(conv.texKey(t)))
+                        if (auto it = bedrockNames.find(block); it != bedrockNames.end())
+                            connectBlocks.insert(it->second.begin(), it->second.end());
+            }
+            connectBlocks.insert(blocks.begin(), blocks.end());
+            if (blocks.empty() && tiles.empty()) continue;
+            ojson tileList = ojson::array();
+            for (size_t i = 0; i < rule.images.size(); ++i) {
+                if (!rule.generated.empty())
+                    tileList.push_back(tileKey(rule.file + "#" + std::to_string(i), rule.generated[i]));
+                else
+                    tileList.push_back(rule.images[i].empty() ? std::string{} : tileKey(rule.images[i], std::nullopt));
+            }
+            j["method"]         = (int)rule.rule.method;
+            j["tiles"]          = std::move(tileList);
+            j["faces"]          = rule.rule.faces;
+            j["match_blocks"]   = blocks;
+            j["match_tiles"]    = tiles;
+            j["connect_tile"]   = rule.connectTile;
+            j["connect_blocks"] = connectBlocks;
+            if (rule.rule.innerSeams) j["inner_seams"] = true;
+            if (rule.rule.method == ctm::Method::Repeat) {
+                j["width"]  = rule.rule.width;
+                j["height"] = rule.rule.height;
+            }
+            if (!rule.rule.weights.empty()) j["weights"] = rule.rule.weights;
+            ctmJson.push_back(std::move(j));
+        }
+    }
+
     // Write the merged plane images and add them to the texture list
     for (auto& [key, png] : merger.pngs) {
         auto rel = "textures/jpb/" + opt.keyTag + "/merged/" + key.substr(key.rfind('_') + 1);
@@ -2605,6 +2927,7 @@ ConvertResult convertPack(ConvertOptions const& opt) {
     root["variants"] = std::move(variants);
     root["bedrock"]  = std::move(bedrock);
     if (!inheritedVariants.empty()) root["inherited_variants"] = std::move(inheritedVariants);
+    if (!ctmJson.empty()) root["ctm"] = std::move(ctmJson);
     if (!writeFile(opt.outModels, root.dump())) {
         r.error = "Cannot write models.json: " + pathUtf8(opt.outModels);
         return r;

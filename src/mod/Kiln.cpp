@@ -69,6 +69,7 @@
 #include "mod/JavaFaceUv.h"
 #include "mod/JavaModelRandom.h"
 #include "mod/ModelSurface.h"
+#include "mod/Ctm.h"
 #include "mod/PackPanel.h"
 #include "mod/PackSwitch.h"
 #include "ll/api/service/GamingStatus.h"
@@ -271,12 +272,22 @@ struct ModelSet {
     std::unordered_map<std::string, Dynamic>                                     dynamic; // name -> how it is derived
     std::unordered_set<std::string>                                              translucent; // blocks with translucent faces
     std::unordered_set<std::string>                                              cutout;      // blocks with faces that use transparent pixels
+    // Connected textures (OptiFine CTM), highest priority first
+    struct CtmRule {
+        ctm::Rule                       rule;
+        std::vector<std::string>        tiles; // atlas keys; empty keeps the face texture
+        bool                            connectTile = true;
+        std::unordered_set<std::string> connectBlocks;
+    };
+    std::vector<CtmRule>                                         ctm;
+    std::unordered_map<std::string, std::vector<uint32_t>>       ctmByBlock; // Bedrock block -> rule indices
+    std::unordered_map<std::string, std::vector<uint32_t>>       ctmByTile;  // face texture key -> rule indices
 };
 
 // One Bedrock resource pack is created per Java pack (toggle them in the game's resource pack list)
 constexpr char const* kPackPrefix       = "Kiln_";
 constexpr char const* kOldPackPrefix    = "JavaPackBridge_"; // folders made before the rename (removed at startup)
-constexpr int         kConverterVersion = 45; // Bump when the conversion changes (rebuilds the cache)
+constexpr int         kConverterVersion = 47; // Bump when the conversion changes (rebuilds the cache)
 
 // ------------------------------------------------------------------ state
 
@@ -348,7 +359,10 @@ public:
     }
     void logOnce(std::string const& key, std::string const& msg) {
         std::lock_guard lock(mLogMutex);
-        if (mLogged.insert(key).second) getSelf().getLogger().info("{}", msg);
+        if (mLogged.insert(key).second) {
+            getSelf().getLogger().info("{}", msg);
+            debugTrace(msg);
+        }
     }
 
 private:
@@ -450,6 +464,54 @@ bool Kiln::loadModels(std::vector<ModelInput> const& files, NativeBlockLayers co
     }
     if (!set->pack.empty()) set->pack += " + ";
     set->pack += packName;
+    // Upper packs come later; their connected texture rules go first
+    if (auto it = root.find("ctm"); it != root.end() && it->is_array()) {
+        std::vector<ModelSet::CtmRule> rules;
+        for (auto const& c : *it) {
+            if (!c.is_object()) continue;
+            ModelSet::CtmRule rule;
+            rule.rule.method     = (ctm::Method)std::clamp(c.value("method", 0), 0, (int)ctm::Method::Fixed);
+            rule.rule.faces      = (uint8_t)c.value("faces", 63);
+            rule.rule.innerSeams = c.value("inner_seams", false);
+            rule.rule.width      = c.value("width", 1);
+            rule.rule.height     = c.value("height", 1);
+            rule.connectTile     = c.value("connect_tile", true);
+            if (c.contains("weights") && c["weights"].is_array()) rule.rule.weights = c["weights"].get<std::vector<int>>();
+            if (c.contains("tiles") && c["tiles"].is_array())
+                for (auto const& t : c["tiles"]) {
+                    rule.rule.tiles.push_back(t.is_string() && !t.get<std::string>().empty() ? (int)rule.tiles.size() : -1);
+                    rule.tiles.push_back(t.is_string() ? t.get<std::string>() : std::string{});
+                }
+            if (c.contains("connect_blocks") && c["connect_blocks"].is_array())
+                for (auto const& b : c["connect_blocks"])
+                    if (b.is_string()) rule.connectBlocks.insert(b.get<std::string>());
+            rules.push_back(std::move(rule));
+        }
+        // Rebuild the indices with the new rules in front
+        std::vector<ModelSet::CtmRule> merged = std::move(rules);
+        size_t fresh = merged.size();
+        for (auto& old : set->ctm) merged.push_back(std::move(old));
+        set->ctm = std::move(merged);
+        for (auto& [_, list] : set->ctmByBlock)
+            for (auto& i : list) i += (uint32_t)fresh;
+        for (auto& [_, list] : set->ctmByTile)
+            for (auto& i : list) i += (uint32_t)fresh;
+        uint32_t i = 0;
+        for (auto const& c : *it) {
+            if (!c.is_object()) continue;
+            auto add = [&](auto& index, char const* key) {
+                if (c.contains(key) && c[key].is_array())
+                    for (auto const& name : c[key])
+                        if (name.is_string()) {
+                            auto& list = index[name.get<std::string>()];
+                            list.insert(std::lower_bound(list.begin(), list.end(), i), i);
+                        }
+            };
+            add(set->ctmByBlock, "match_blocks");
+            add(set->ctmByTile, "match_tiles");
+            ++i;
+        }
+    }
     uint32_t offset = (uint32_t)set->variants.size();
     std::unordered_set<size_t> inherited;
     if (auto it = root.find("inherited_variants"); it != root.end() && it->is_array())
@@ -828,6 +890,7 @@ struct Current {
     Block const*   block   = nullptr;
     BlockPos       pos;
     Model const*   model = nullptr;
+    ModelSet const* set  = nullptr;
 };
 thread_local Current tCurrent;
 thread_local int     tTrace = 0; // debugging: log the contents of this many emitted vertices
@@ -1164,6 +1227,41 @@ bool hidesFace(Block const& self, Model const& selfModel, Block const& n) {
 // so while an item is drawn getForBlock returns a copy with the original values (copies are reused, not discarded)
 namespace jpb {
 thread_local int tItemRender = 0;
+// Connected textures: the tile for this face, or the face texture when no rule applies
+std::string const& ctmTexture(ModelSet const* set, BlockSource* region, Block const& block, BlockPos const& pos, int face,
+                              std::string const& tex) {
+    if (!set || set->ctm.empty() || !region) return tex;
+    auto const& name = block.getTypeName();
+    uint32_t    best = UINT32_MAX;
+    if (auto it = set->ctmByBlock.find(name); it != set->ctmByBlock.end()) best = it->second.front();
+    if (auto it = set->ctmByTile.find(tex); it != set->ctmByTile.end()) best = std::min(best, it->second.front());
+    if (best == UINT32_MAX) return tex;
+    // Try the candidate rules in priority order (a rule may leave this face alone)
+    std::vector<uint32_t> order;
+    if (auto it = set->ctmByBlock.find(name); it != set->ctmByBlock.end()) order.insert(order.end(), it->second.begin(), it->second.end());
+    if (auto it = set->ctmByTile.find(tex); it != set->ctmByTile.end()) order.insert(order.end(), it->second.begin(), it->second.end());
+    std::sort(order.begin(), order.end());
+    order.erase(std::unique(order.begin(), order.end()), order.end());
+    for (auto index : order) {
+        auto const& rule     = set->ctm[index];
+        auto        connects = [&](int dx, int dy, int dz) {
+            auto const& other = region->getBlock(BlockPos{pos.x + dx, pos.y + dy, pos.z + dz}).getTypeName();
+            if (other == name) return true;
+            return rule.connectTile && rule.connectBlocks.contains(other);
+        };
+        int slot = ctm::choose(rule.rule, connects, face, pos.x, pos.y, pos.z);
+        if (slot < 0) {
+            if (rule.rule.method == ctm::Method::Top || !(rule.rule.faces >> face & 1)) continue;
+            return tex;
+        }
+        auto const& key = rule.tiles[slot];
+        TextureUVCoordinateSet probe;
+        if (key.empty() || !Kiln::getInstance().atlasUV(key, probe)) return tex;
+        return key;
+    }
+    return tex;
+}
+
 struct ItemScope {
     ItemScope() { ++tItemRender; }
     ~ItemScope() { --tItemRender; }
@@ -1220,7 +1318,7 @@ LL_TYPE_INSTANCE_HOOK(
 
     mod.logOnce("seen:" + block.getTypeName(), "Drawing " + block.getTypeName() + " with the Java model");
     auto saved       = jpb::tCurrent;
-    jpb::tCurrent    = {true, false, &block, pos, model};
+    jpb::tCurrent    = {true, false, &block, pos, model, info.set.get()};
     // Skip shape-specific vanilla renderers (fence gates, trapdoors etc.) and call the box renderer directly
     std::bitset<6> all;
     all.set();
@@ -1306,7 +1404,7 @@ LL_TYPE_INSTANCE_HOOK(
                 auto const& n = region->getBlock(BlockPos{pos.x + dx[face.cull], pos.y + dy[face.cull], pos.z + dz[face.cull]});
                 if (jpb::hidesFace(block, *model, n)) continue;
             }
-            if (!mod.atlasUV(face.tex, atlas)) continue;
+            if (!mod.atlasUV(jpb::ctmTexture(cur.set, region, block, pos, f, face.tex), atlas)) continue;
             // UVs are set directly from the Java face in the vertex hook.
             fixed = atlas;
             mFixedTexture.get()     = fixed;
@@ -1783,7 +1881,7 @@ fs::path envPath(wchar_t const* name) {
     return p;
 }
 
-// "1.21.11" → {1, 21, 11}
+// "1.21.11" ??{1, 21, 11}
 std::vector<int> versionParts(std::string const& s) {
     std::vector<int> out;
     int              cur = 0;

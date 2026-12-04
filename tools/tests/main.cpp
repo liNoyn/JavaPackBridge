@@ -4,6 +4,7 @@
 #include "mod/JavaModelRandom.h"
 #include "mod/ModelSurface.h"
 #include "mod/SensorPower.h"
+#include "mod/Ctm.h"
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -963,6 +964,76 @@ int wmain(int argc, wchar_t** argv) {
             "bare numeric slots must resolve while existing numeric texture files take precedence");
         std::cout << "PASS: numeric texture slots and literal numeric texture paths\n";
         std::cout << "PASS: out-of-tile UV clips without sampling the adjacent tile\n";
+
+        {
+            // Connected textures: tile choice and ctm_compact expansion
+            auto none = [](int, int, int) { return false; };
+            auto all  = [](int, int, int) { return true; };
+            jpb::ctm::Rule rule;
+            for (int i = 0; i < 47; ++i) rule.tiles.push_back(i);
+            check(jpb::ctm::choose(rule, none, 2, 0, 0, 0) == 0, "an isolated face uses tile 0");
+            check(jpb::ctm::choose(rule, all, 2, 0, 0, 0) == 26, "a surrounded face uses tile 26");
+            jpb::ctm::Rule line;
+            line.method = jpb::ctm::Method::Horizontal;
+            line.tiles  = {0, 1, 2, 3};
+            // North face: image left is +x
+            auto east = [](int dx, int dy, int dz) { return dx == 1 && dy == 0 && dz == 0; };
+            check(jpb::ctm::choose(line, east, 2, 0, 0, 0) == 2, "horizontal: left neighbour only");
+            check(jpb::ctm::choose(line, east, 3, 0, 0, 0) == 0, "horizontal: right neighbour only on the south face");
+            check(jpb::ctm::choose(line, east, 1, 0, 0, 0) == 0, "up face: +x is image right");
+
+            auto ctmPack = root / "ctm-pack";
+            auto ctmAssets = ctmPack / "assets/minecraft";
+            write(ctmAssets / "blockstates/glass.json", R"({"variants":{"":{"model":"block/glass"}}})");
+            write(ctmAssets / "models/block/glass.json",
+                R"({"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"north":{"texture":"block/glass"},"south":{"texture":"block/glass"}}}]})");
+            auto solid = [&](fs::path const& file, int shade) {
+                fs::create_directories(file.parent_path());
+                unsigned char pixels[16 * 16 * 4];
+                for (int i = 0; i < 16 * 16; ++i) {
+                    pixels[i * 4] = (unsigned char)(shade * 40);
+                    pixels[i * 4 + 1] = pixels[i * 4 + 2] = 0;
+                    pixels[i * 4 + 3] = 255;
+                }
+                check(stbi_write_png(file.string().c_str(), 16, 16, 4, pixels, 64) != 0, "write CTM fixture");
+            };
+            solid(ctmAssets / "textures/block/glass.png", 6);
+            for (int i = 0; i < 5; ++i) solid(ctmAssets / "optifine/ctm/glass" / (std::to_string(i) + ".png"), i);
+            write(ctmAssets / "optifine/ctm/glass/glass.properties", "method=ctm_compact\ntiles=0-4\nconnect=block\n");
+            write(ctmAssets / "optifine/ctm/glass/overlay.properties", "method=overlay\ntiles=0-16\n");
+            write(root / "ctm-states.json", R"({"minecraft:glass":"minecraft:glass"})");
+            auto ctmOptions = options;
+            ctmOptions.pack = ctmPack;
+            ctmOptions.lowerPacks.clear();
+            ctmOptions.stateMap = root / "ctm-states.json";
+            ctmOptions.outPack = root / "ctm-result/resource_pack";
+            ctmOptions.outModels = root / "ctm-result/models.json";
+            auto ctmResult = jpb::convertPack(ctmOptions);
+            check(ctmResult.ok, "CTM pack must convert");
+            auto ctmModels = read(ctmOptions.outModels);
+            check(ctmModels.contains("ctm") && ctmModels["ctm"].size() == 1, "one CTM rule (overlay is reported, not kept)");
+            auto const& ctmRule = ctmModels["ctm"][0];
+            check(ctmRule["tiles"].size() == 47, "ctm_compact expands to 47 tiles");
+            check(ctmRule["match_tiles"].size() == 1 && ctmRule["connect_tile"] == false, "glass.properties matches its tile");
+            auto ctmTerrain = read(ctmOptions.outPack / "textures/terrain_texture.json");
+            auto pixel = [&](int tile, int x) {
+                auto rel = ctmTerrain["texture_data"][ctmRule["tiles"][tile].get<std::string>()]["textures"].get<std::string>();
+                int w, h, ch;
+                auto file = (ctmOptions.outPack / (rel + ".png")).string();
+                auto* px = stbi_load(file.c_str(), &w, &h, &ch, 4);
+                check(px != nullptr, "read CTM tile");
+                int r = px[x * 4];
+                stbi_image_free(px);
+                return r / 40;
+            };
+            check(pixel(0, 0) == 0 && pixel(0, 15) == 0, "tile 0 is compact tile 0");
+            check(pixel(26, 0) == 1 && pixel(26, 15) == 1, "tile 26 is compact tile 1");
+            check(pixel(3, 0) == 3 && pixel(3, 15) == 0, "tile 3 joins on the left only");
+            bool overlayNote = false;
+            for (auto const& note : ctmResult.notes) overlayNote |= note.find("overlay") != std::string::npos;
+            check(overlayNote, "unsupported CTM methods are reported");
+            std::cout << "PASS: connected textures pick OptiFine tiles and expand compact sets\n";
+        }
         return 0;
     } catch (std::exception const& ex) {
         std::cerr << "FAIL: " << ex.what() << '\n';

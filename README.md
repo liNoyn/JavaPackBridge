@@ -13,6 +13,7 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 - Block models from `blockstates` and `models`: variants, multipart, weighted random models, element rotations, `uvlock`
 - Java face UVs, tinting, cutout and translucent faces, and `"shade": false` elements
 - Animated block textures (frame order, timing and interpolation)
+- OptiFine connected textures (`optifine/ctm` and `mcpatcher/ctm`): `ctm`, `ctm_compact`, `horizontal`, `vertical`, `horizontal+vertical`, `vertical+horizontal`, `top`, `random`, `repeat` and `fixed`, matched by block or by texture. `overlay` is not supported, and `connect=tile` joins blocks that use the matched texture.
 - Texture-only packs: changed textures are placed at the matching Bedrock texture paths
 - Stacking several packs, including overlays, `filter.block` and nested ZIPs
 - [Respackopts](https://modrinth.com/mod/respackopts) conditional files, configured with a JSON file
@@ -101,6 +102,7 @@ Use absolute paths; `xmake run` starts the program in the build output directory
 - This project is not affiliated with or endorsed by Mojang or Microsoft.
 - No game assets or resource packs are included. Respect the license of every resource pack you convert; do not redistribute converted output without the author's permission.
 - The Bedrock to Java block state table (`data/state_map.json`, shipped with the mod) is generated from the block mappings of [Chunker](https://github.com/HiveGamesOSS/Chunker) by Hive Games (MIT). See [`data/NOTICE.md`](data/NOTICE.md) and `tools/statemap/` to regenerate it.
+- The connected texture tile tables follow [Continuity](https://github.com/PepperCode1/Continuity) by PepperCode1 (LGPL-3.0), which matches OptiFine.
 - The in-world pack switching follows the approach of [Tessera](https://github.com/AFAlimru/Tessera) by AFAlimru (LGPL-3.0): replacing the full stack the loader serves, running the game's own reload routine, waiting for the terrain atlas, and refreshing player skins afterwards.
 - Dependencies fetched at build time: LeviLamina, [miniz](https://github.com/richgel999/miniz) and [stb](https://github.com/nothings/stb), each under its own license.
 

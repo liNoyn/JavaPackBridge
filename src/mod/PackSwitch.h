@@ -40,6 +40,9 @@ std::string resourceReloadStatus();
 // Client thread, once a frame: redraws blocks whose look depends on block entity data.
 void tickWatchedBlocks();
 
+// Appends a line to data/packswitch.log at once (the game log is lost when the game is killed).
+void debugTrace(std::string const& text);
+
 void installPackSwitch();
 void uninstallPackSwitch();
 

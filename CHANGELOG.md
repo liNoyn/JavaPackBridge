@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- OptiFine connected textures (CTM) are drawn. Kiln reads `optifine/ctm` properties, builds the 47 tiles from `ctm_compact` sets, and picks a tile for each face from its neighbours. Vanilla blocks a rule matches are drawn by Kiln.
 - Torches and other light sources keep lighting the terrain after switching packs inside a world (the renderer kept a pointer to the lighting config the reload replaced).
 - Elements with `"shade": false` are drawn without Bedrock's directional shading.
 - Leaves `distance`, jukebox `has_record`, and door states that Bedrock keeps on the other half are now derived while drawing, when a pack's blockstate file uses them.
