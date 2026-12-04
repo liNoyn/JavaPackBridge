@@ -1,0 +1,10 @@
+# Changelog
+
+## Unreleased
+
+- Added support for pack-qualified Respackopts conditions, ordered fallback arrays, and dotted Java overlay directory names.
+- Preserved Unicode paths in the offline converter and the in-game pack importer.
+- Clipped converted face UVs to their atlas tile to avoid sampling neighboring textures.
+- Baked static Java 1.21.4 item composites and constant RGB tints into flat Bedrock item icons.
+- Enabled jar-free conversion with known aliases, matching Bedrock texture names, and self-contained item models.
+- Omitted an empty terrain atlas definition from texture-only Bedrock packs.

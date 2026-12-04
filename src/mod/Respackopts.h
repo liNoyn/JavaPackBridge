@@ -27,7 +27,7 @@ void flatten(nlohmann::ordered_json const& conf, std::string const& prefix, Opti
 nlohmann::ordered_json unflatten(nlohmann::ordered_json const& conf, Options const& values, std::string const& prefix = "");
 
 // Evaluates a condition (& | ! == != ?: parentheses, 'strings', setting names; "a.b.c" is true when a.b selects c)
-bool        evalCondition(std::string_view expr, Options const& opts);
-std::string evalString(std::string_view expr, Options const& opts);
+bool        evalCondition(std::string_view expr, Options const& opts, std::string_view packId = {});
+std::string evalString(std::string_view expr, Options const& opts, std::string_view packId = {});
 
 } // namespace jpb::rpo

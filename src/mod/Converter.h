@@ -11,6 +11,11 @@
 
 namespace jpb {
 
+inline std::string pathUtf8(std::filesystem::path const& path) {
+    auto text = path.generic_u8string();
+    return {text.begin(), text.end()};
+}
+
 // Texture-only overrides: Bedrock texture path (no extension, "textures/blocks/stone") -> Java texture candidates
 // ("block/stone" is the current name; the legacy name "blocks/stone" (1.12 and older) follows. The first one found in the pack is used)
 using TextureMap = std::map<std::string, std::vector<std::string>>;

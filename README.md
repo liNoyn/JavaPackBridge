@@ -21,7 +21,7 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 
 - Windows, Minecraft Bedrock 1.26.60
 - LeviLamina client 26.60.x (built against 26.60.0)
-- A Java Edition client jar, used for vanilla models and textures. It is found automatically in `%APPDATA%\.minecraft\versions` or in the Prism Launcher libraries, or can be set in `config.json`.
+- A Java Edition client jar adds vanilla models and image-based texture matching. It is found automatically in `%APPDATA%\.minecraft\versions` or in the Prism Launcher libraries. With no jar, matching uses existing Bedrock block and item names and known aliases. Set `"javaJar": "-"` in `config.json` to skip discovery.
 - `blockstate_mappings.json` from [ViaBedrock](https://github.com/RaphiMC/ViaBedrock) (see below). It is **not** included in this repository.
 
 ## Install
@@ -41,14 +41,12 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 
 ## Limitations
 
-- Only blocks and block textures are converted. Entity models, item models, GUI, fonts, sounds, shaders and mod-specific extensions are not.
+- Converts Java blocks, block textures, and flat icons for mapped vanilla items. For Java 1.21.4 item definitions, static generated models, composites of those models, and constant RGB tints can be baked into a Bedrock item texture. Item 3D geometry, runtime item conditions, entity models, GUI, fonts, sounds, shaders, and mod-specific extensions remain unsupported.
 - Change active packs from the home screen. Switching packs while inside a world is not supported.
-- Crashes have been seen when moving to another world within the same game session. The cause is unknown.
+- On Bedrock 1.26.60.05, switching worlds in the same session can crash with converted Bedrock packs. The crash reproduced with a converted Faithful 32x pack active and the JavaPackBridge mod unloaded. The same worlds switched successfully with their resource packs removed. The underlying cause is still unknown.
 - Offline checks against 105 distributed packs found problems that are still open:
-  - missing glass pane textures with some packs (for example Whimscape),
-  - Respackopts settings that are referenced with a pack ID prefix are not resolved,
-  - a few packs have missing tile references or UVs outside the texture,
-  - the `jpbconv` tool fails on some file names containing non-ASCII characters.
+  - some packs reference textures or models absent from both the selected packs and vanilla,
+  - faces with out-of-range texture coordinates are clipped to the tile and may look different.
 - Not every converted block has been checked in game.
 
 ## Build
@@ -79,6 +77,9 @@ xmake run jpbtests <new scratch directory>
 xmake build jpbconv
 xmake run jpbconv <pack> <out> <Java client jar> <Bedrock data/resource_packs> <blockstate_mappings.json> [lower packs, bottom to top]
 ```
+
+Pass `-` in the Java jar position to convert a self-contained pack using the
+pack's declared resource format for overlays.
 
 Use absolute paths; `xmake run` starts the program in the build output directory.
 

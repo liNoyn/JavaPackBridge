@@ -121,6 +121,7 @@ struct Parser {
     std::string_view s;
     size_t           p = 0;
     Options const&   opts;
+    std::string_view packId;
 
     void skip() {
         while (p < s.size() && std::isspace((unsigned char)s[p])) ++p;
@@ -146,6 +147,12 @@ struct Parser {
         if (name == "true") return true;
         if (name == "false") return false;
         if (auto it = opts.find(name); it != opts.end()) return it->second;
+        // Qualified dotted settings coexist with local keys of the same spelling.
+        if (!packId.empty() && name.starts_with(packId) && name.size() > packId.size()
+            && name[packId.size()] == '.') {
+            auto unqualified = name.substr(packId.size() + 1);
+            if (!unqualified.starts_with(std::string(packId) + ".")) return ident(unqualified);
+        }
         // "a.b.c": whether a.b is a choice that currently selects c
         if (auto dot = name.rfind('.'); dot != std::string::npos) {
             if (auto it = opts.find(name.substr(0, dot)); it != opts.end())
@@ -177,8 +184,20 @@ struct Parser {
             p        = q;
             return d;
         }
-        size_t q = p;
-        while (q < s.size() && (std::isalnum((unsigned char)s[q]) || s[q] == '_' || s[q] == '.' || s[q] == '-')) ++q;
+        auto scanIdentifier = [&](size_t first) {
+            auto end = first;
+            while (end < s.size() && (std::isalnum((unsigned char)s[end]) || s[end] == '_' || s[end] == '.' || s[end] == '-')) ++end;
+            return end;
+        };
+        auto q = scanIdentifier(p);
+        // Consume a colon only for this pack's namespace. Other colons still delimit ternaries.
+        if (!packId.empty() && s.substr(p, q - p) == packId && q < s.size() && s[q] == ':') {
+            auto start = q + 1;
+            if (auto end = scanIdentifier(start); end != start) {
+                p = end;
+                return ident(std::string(s.substr(start, end - start)));
+            }
+        }
         if (q == p) {
             ++p; // skip characters that cannot be parsed
             return false;
@@ -229,13 +248,13 @@ struct Parser {
 
 } // namespace
 
-bool evalCondition(std::string_view expr, Options const& opts) {
-    Parser ps{expr, 0, opts};
+bool evalCondition(std::string_view expr, Options const& opts, std::string_view packId) {
+    Parser ps{expr, 0, opts, packId};
     return Parser::truthy(ps.ternary());
 }
 
-std::string evalString(std::string_view expr, Options const& opts) {
-    Parser ps{expr, 0, opts};
+std::string evalString(std::string_view expr, Options const& opts, std::string_view packId) {
+    Parser ps{expr, 0, opts, packId};
     auto   v = ps.ternary();
     if (auto str = std::get_if<std::string>(&v)) return *str;
     if (auto b = std::get_if<bool>(&v)) return *b ? "true" : "false";

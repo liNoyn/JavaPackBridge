@@ -804,13 +804,30 @@ int wmain(int argc, wchar_t** argv) {
         write(itemPack / "assets/example/models/item/simple.json", R"({
             "parent":"builtin/generated","textures":{"layer0":"example:item/recolored"}
         })");
-        write(itemAssets / "items/compass.json", R"({"model":{"type":"minecraft:condition"}})");
+        write(itemAssets / "items/apple.json", R"({"model":{"type":"minecraft:composite","models":[
+            {"type":"minecraft:model","model":"example:item/simple"},
+            {"type":"composite","models":[{"type":"minecraft:empty"},
+                {"type":"minecraft:model","model":"example:item/shine",
+                 "tints":[{"type":"minecraft:constant","value":65280}]}]}
+        ]}})");
+        write(itemAssets / "items/carrot.json", R"({"model":{
+            "type":"minecraft:model","model":"example:item/shine",
+            "tints":[{"type":"constant","value":[0.0,0.0,1.0]}]
+        }})");
+        write(itemPack / "assets/example/models/item/shine.json", R"({
+            "parent":"builtin/generated","textures":{"layer0":"example:item/shine"}
+        })");
+        write(itemAssets / "items/compass.json", R"({"model":{"type":"composite","models":[
+            {"type":"model","model":"example:item/simple"}, {"type":"minecraft:condition"}
+        ]}})");
         auto imageDir = itemPack / "assets/example/textures/item";
         fs::create_directories(imageDir);
         fs::create_directories(itemAssets / "textures/item");
         uint8_t red[]{255,0,0,255}, green[]{0,255,0,255}, blueOverlay[]{0,0,255,128, 0,0,0,0};
+        uint8_t whiteOverlay[]{255,255,255,128, 255,255,255,0};
         check(stbi_write_png((imageDir / "recolored.png").string().c_str(),1,1,4,red,4) != 0
             && stbi_write_png((imageDir / "overlay.png").string().c_str(),2,1,4,blueOverlay,8) != 0
+            && stbi_write_png((imageDir / "shine.png").string().c_str(),2,1,4,whiteOverlay,8) != 0
             && stbi_write_png((itemAssets / "textures/item/compass.png").string().c_str(),1,1,4,green,4) != 0,
             "write generated item fixtures");
         auto itemOptions = options;
@@ -823,11 +840,13 @@ int wmain(int argc, wchar_t** argv) {
         jpb::TextureMap iconMap{
             {"textures/items/diamond", {"item/diamond"}},
             {"textures/items/emerald", {"item/emerald"}},
+            {"textures/items/apple", {"item/apple"}},
+            {"textures/items/carrot", {"item/carrot"}},
             {"textures/items/compass_item", {"item/compass"}}
         };
         itemOptions.textureMap = &iconMap;
         auto iconResult = jpb::convertPack(itemOptions);
-        check(iconResult.ok && iconResult.overridden == 3, "generated and ordinary item icons must all export");
+        check(iconResult.ok && iconResult.overridden == 5, "generated and ordinary item icons must all export");
         auto checkIcon = [&](char const* file, std::vector<uint8_t> const& expected) {
             int w=0,h=0,channels=0;
             auto path = (itemOptions.outPack / "textures/items" / file).string();
@@ -839,8 +858,35 @@ int wmain(int argc, wchar_t** argv) {
         };
         checkIcon("diamond.png",{127,0,128,255, 255,0,0,255});
         checkIcon("emerald.png",{255,0,0,255});
+        checkIcon("apple.png",{127,128,0,255, 255,0,0,255});
+        checkIcon("carrot.png",{0,0,255,128, 0,0,0,0});
         checkIcon("compass_item.png",{0,255,0,255});
-        std::cout << "PASS: generated item models resolve inherited sprites, alpha layers and raw fallback\n";
+        std::cout << "PASS: generated item models resolve inherited sprites, composites, constant tints and raw fallback\n";
+
+        auto noJarBedrock = root / "item-bedrock";
+        write(noJarBedrock / "vanilla/textures/blocks/planks_oak.png", "texture path fixture");
+        write(noJarBedrock / "vanilla/textures/items/carrot.png", "texture path fixture");
+        write(noJarBedrock / "vanilla/textures/entity/carrot.png", "texture path fixture");
+        std::vector<std::string> textureNotes;
+        auto noJarMap = jpb::buildTextureMap({}, noJarBedrock, textureNotes);
+        check(noJarMap.at("textures/blocks/planks_oak").front() == "block/oak_planks"
+                && noJarMap.at("textures/items/carrot").front() == "item/carrot"
+                && !noJarMap.contains("textures/entity/carrot"),
+            "jar-free mapping must use block aliases and exact item names");
+        write(itemPack / "pack.mcmeta", R"({"pack":{"pack_format":75},"overlays":{
+            "entries":[{"directory":"modern","min_format":[75,0],"max_format":[75,0]}]}})");
+        write(itemPack / "modern/assets/example/models/item/shine.json", R"({
+            "parent":"minecraft:item/generated","textures":{"layer0":"example:item/recolored"}
+        })");
+        itemOptions.vanillaJar.clear();
+        itemOptions.textureMap = &noJarMap;
+        itemOptions.bedrockPacks = noJarBedrock;
+        auto noJarResult = jpb::convertPack(itemOptions);
+        check(noJarResult.ok && noJarResult.overridden == 1, "self-contained item pack must convert without a jar");
+        checkIcon("carrot.png",{0,0,0,255});
+        check(!fs::exists(itemOptions.outPack / "textures/terrain_texture.json"),
+            "a texture-only pack must leave the existing terrain atlas definition in place");
+        std::cout << "PASS: jar-free conversion uses known paths, declared overlays and built-in item sprites\n";
         auto archiveOptions = options;
         archiveOptions.lowerPacks.clear();
         archiveOptions.textureMap = nullptr;
@@ -893,6 +939,30 @@ int wmain(int argc, wchar_t** argv) {
             else check(result.ok && result.states == 1 && result.textures == 1, "one ZIP pack root must resolve its models and textures");
         }
         std::cout << "PASS: nested ZIP packs, legacy root assets and root precedence\n";
+        auto uvPack = root / "uv-guard";
+        write(uvPack / "assets/minecraft/blockstates/sample.json", R"({"variants":{"":{"model":"block/sample"}}})");
+        write(uvPack / "assets/minecraft/models/block/sample.json", R"({"textures":{"0":"block/sample","1":"block/sample"},"elements":[{
+            "from":[0,0,0],"to":[16,16,16],"faces":{
+                "up":{"texture":"0","uv":[20,1,-1,15]},
+                "down":{"texture":"#0"},
+                "north":{"texture":"1"}
+            }
+        }]})");
+        write(uvPack / "assets/minecraft/textures/block/sample.png", pngData);
+        write(uvPack / "assets/minecraft/textures/1.png", pngData);
+        archiveOptions.pack = uvPack;
+        auto uvResult = jpb::convertPack(archiveOptions);
+        check(uvResult.ok && uvResult.states == 1, "out-of-range UV must keep the model usable");
+        std::ifstream uvFile(archiveOptions.outModels);
+        auto uvModel = json::parse(uvFile);
+        auto const& uvFaces = uvModel["variants"][0][0]["elements"][0]["faces"];
+        check(uvFaces["up"]["uv"] == json::array({16,1,0,15}),
+            "clipped UV must stay within the tile and keep its mirrored orientation");
+        check(uvResult.textures == 2 && uvFaces["up"]["tex"] == uvFaces["down"]["tex"]
+                && uvFaces["north"]["tex"] != uvFaces["up"]["tex"],
+            "bare numeric slots must resolve while existing numeric texture files take precedence");
+        std::cout << "PASS: numeric texture slots and literal numeric texture paths\n";
+        std::cout << "PASS: out-of-tile UV clips without sampling the adjacent tile\n";
         return 0;
     } catch (std::exception const& ex) {
         std::cerr << "FAIL: " << ex.what() << '\n';

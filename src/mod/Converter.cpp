@@ -22,6 +22,8 @@
 #include <unordered_set>
 
 #include <miniz.h>
+#include <windows.h>
+#undef near
 #include <nlohmann/json.hpp>
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -133,12 +135,35 @@ public:
     }
 };
 
+bool safePackPath(std::string_view path) {
+    if (path.empty() || path.find_first_of("\\:") != path.npos) return false;
+    if (std::ranges::any_of(path, [](unsigned char c) { return c < 32 || c == 127; })) return false;
+    while (true) {
+        auto end = path.find('/');
+        auto part = path.substr(0, end);
+        if (part.empty() || part == "." || part == "..") return false;
+        if (end == path.npos) return true;
+        path.remove_prefix(end + 1);
+    }
+}
+
 class DirSource final : public Source {
     fs::path mRoot;
+    bool mConfineReads;
 
 public:
-    explicit DirSource(fs::path root) : mRoot(std::move(root)) {}
-    std::optional<std::string> read(std::string const& path) override { return readFile(mRoot / fs::u8path(path)); }
+    explicit DirSource(fs::path root, bool confineReads) : mRoot(std::move(root)), mConfineReads(confineReads) {}
+    std::optional<std::string> read(std::string const& path) override {
+        if (!mConfineReads) return readFile(mRoot / fs::u8path(path));
+        if (!safePackPath(path)) return std::nullopt;
+        std::error_code error;
+        auto root = fs::canonical(mRoot, error);
+        if (error) return std::nullopt;
+        auto file = fs::canonical(root / fs::u8path(path), error);
+        auto relative = file.lexically_relative(root);
+        if (error || relative.empty() || *relative.begin() == "..") return std::nullopt;
+        return readFile(file);
+    }
     std::vector<std::string>   list(std::string const& prefix) override {
         std::vector<std::string> out;
         std::error_code          ec;
@@ -153,9 +178,9 @@ public:
     }
 };
 
-std::unique_ptr<Source> openSource(fs::path const& p, std::string* packError = nullptr) {
+std::unique_ptr<Source> openSource(fs::path const& p, std::string* packError = nullptr, bool confineReads = false) {
     std::error_code ec;
-    if (fs::is_directory(p, ec)) return std::make_unique<DirSource>(p);
+    if (fs::is_directory(p, ec)) return std::make_unique<DirSource>(p, confineReads);
     auto z = std::make_unique<ZipSource>(p);
     if (!z->ok() || (packError && !z->mountPackRoot(*packError))) return nullptr;
     return z;
@@ -165,6 +190,7 @@ std::unique_ptr<Source> openSource(fs::path const& p, std::string* packError = n
 class RpoSource final : public Source {
     std::unique_ptr<Source>                                     mInner;
     rpo::Options                                                mOpts;
+    std::string                                                 mPackId;
     std::unordered_map<std::string, std::optional<std::string>> mResolved;
 
     std::optional<ojson> rpoOf(std::string const& path) {
@@ -178,13 +204,17 @@ class RpoSource final : public Source {
         std::optional<std::string> out = path;
         if (!path.ends_with(".rpo")) {
             if (auto j = rpoOf(path); j && j->is_object() && j->contains("condition") && (*j)["condition"].is_string()) {
-                if (!rpo::evalCondition((*j)["condition"].get<std::string>(), mOpts)) {
+                if (!rpo::evalCondition((*j)["condition"].get<std::string>(), mOpts, mPackId)) {
                     out = std::nullopt;
                     std::vector<std::string> fallbacks;
-                    if (j->contains("fallback") && (*j)["fallback"].is_string()) fallbacks.push_back((*j)["fallback"]);
-                    if (j->contains("fallbacks") && (*j)["fallbacks"].is_array())
-                        for (auto& f : (*j)["fallbacks"])
-                            if (f.is_string()) fallbacks.push_back(f);
+                    for (auto field : {"fallback", "fallbacks"}) {
+                        auto value = j->find(field);
+                        if (value == j->end()) continue;
+                        if (value->is_string()) fallbacks.push_back(value->get<std::string>());
+                        else if (value->is_array())
+                            for (auto const& candidate : *value)
+                                if (candidate.is_string()) fallbacks.push_back(candidate.get<std::string>());
+                    }
                     for (auto& f : fallbacks)
                         if (mInner->read(f)) {
                             out = f;
@@ -198,7 +228,8 @@ class RpoSource final : public Source {
     }
 
 public:
-    RpoSource(std::unique_ptr<Source> inner, rpo::Options opts) : mInner(std::move(inner)), mOpts(std::move(opts)) {}
+    RpoSource(std::unique_ptr<Source> inner, rpo::Options opts, std::string packId)
+        : mInner(std::move(inner)), mOpts(std::move(opts)), mPackId(std::move(packId)) {}
 
     std::optional<std::string> read(std::string const& path) override {
         auto real = resolve(path);
@@ -209,7 +240,7 @@ public:
         if (auto j = rpoOf(path); j && j->is_object() && j->contains("expansions") && (*j)["expansions"].is_object()) {
             for (auto& [k, v] : (*j)["expansions"].items()) {
                 if (!v.is_string()) continue;
-                auto        val = rpo::evalString(v.get<std::string>(), mOpts);
+                auto        val = rpo::evalString(v.get<std::string>(), mOpts, mPackId);
                 std::string key = "${" + k + "}";
                 for (size_t i = 0; (i = data->find(key, i)) != std::string::npos; i += val.size())
                     data->replace(i, key.size(), val);
@@ -385,6 +416,14 @@ std::optional<PackFormat> resourceFormat(Source* vanilla) {
     return std::nullopt;
 }
 
+std::optional<PackFormat> declaredPackFormat(ojson const& meta) {
+    auto pack = meta.find("pack");
+    if (pack == meta.end() || !pack->is_object()) return std::nullopt;
+    if (pack->contains("pack_format")) return formatBound((*pack)["pack_format"], 0);
+    if (pack->contains("min_format")) return formatBound((*pack)["min_format"], 0);
+    return std::nullopt;
+}
+
 std::optional<std::pair<PackFormat, PackFormat>> overlayRange(ojson const& entry, PackFormat format) {
     if (format.first >= 65 && (entry.contains("min_format") || entry.contains("max_format"))) {
         if (!entry.contains("min_format") || !entry.contains("max_format")) return std::nullopt;
@@ -458,7 +497,9 @@ void applyOverlays(std::unique_ptr<Source>& pack, std::optional<PackFormat> form
         }
         auto directory = entry["directory"].get<std::string>();
         auto range = overlayRange(entry, *format);
-        if (!range || directory.empty() || directory.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos) {
+        constexpr std::string_view allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
+        if (!range || directory.empty() || directory == "." || directory == ".."
+            || directory.find_first_not_of(allowed) != std::string::npos) {
             notes.push_back("Invalid overlay directory or format range: " + directory);
             continue;
         }
@@ -471,10 +512,97 @@ void applyOverlays(std::unique_ptr<Source>& pack, std::optional<PackFormat> form
     pack = std::make_unique<OverlaySource>(std::move(pack), std::move(layers));
 }
 
+void applyPackOptions(std::unique_ptr<Source>& pack, fs::path const& settings, std::vector<std::string>& notes) {
+    auto text = pack->read("respackopts.json5");
+    if (!text) text = pack->read("assets/respackopts/conf.json");
+    if (text) {
+        if (auto j = rpo::parseJson5(*text); j && j->is_object() && j->contains("conf")) {
+            auto const&  conf = (*j)["conf"];
+            rpo::Options opts;
+            rpo::flatten(conf, "", opts);
+            bool wrote = false;
+            if (!settings.empty()) {
+                if (auto user = readFile(settings)) {
+                    if (auto u = rpo::parseJson5(*user)) {
+                        rpo::Options uv;
+                        rpo::flatten(*u, "", uv);
+                        for (auto& [k, v] : uv)
+                            if (opts.count(k)) opts[k] = v;
+                    }
+                } else {
+                    writeFile(settings, rpo::unflatten(conf, opts).dump(2));
+                    wrote = true;
+                }
+            }
+            notes.push_back(
+                "Using " + std::to_string(opts.size()) + " Respackopts settings"
+                + (settings.empty() ? std::string{} : (wrote ? " (wrote the defaults to: " : " (") + pathUtf8(settings) + ")")
+            );
+            std::string packId;
+            if (auto id = j->find("id"); id != j->end() && id->is_string()) packId = id->get<std::string>();
+            pack = std::make_unique<RpoSource>(std::move(pack), std::move(opts), std::move(packId));
+        }
+    }
+}
+
+std::string javaPackDescription(Source& source) {
+    std::string description;
+    if (auto meta = source.read("pack.mcmeta")) {
+        if (auto j = parseJson(*meta); j && j->is_object() && j->contains("pack")) {
+            // The description is a string or text components ({"text": ...} or an array)
+            std::function<void(ojson const&)> flat = [&](ojson const& t) {
+                if (t.is_string()) description += t.get<std::string>();
+                else if (t.is_array())
+                    for (auto& x : t) flat(x);
+                else if (t.is_object()) {
+                    if (t.contains("text")) flat(t["text"]);
+                    if (t.contains("extra")) flat(t["extra"]);
+                }
+            };
+            if ((*j)["pack"].contains("description")) flat((*j)["pack"]["description"]);
+        }
+    }
+    // strip color codes
+    for (size_t i; (i = description.find("\xC2\xA7")) != std::string::npos;)
+        description.erase(i, std::min<size_t>(3, description.size() - i));
+    return description;
+}
+
 std::pair<std::string, std::string> splitId(std::string const& rid) {
     auto p = rid.find(':');
     if (p == std::string::npos) return {"minecraft", rid};
     return {rid.substr(0, p), rid.substr(p + 1)};
+}
+
+bool isBareNumericSlot(std::string const& texture, ojson const& slots) {
+    return !texture.empty() && std::ranges::all_of(texture, [](char c) { return c >= '0' && c <= '9'; })
+        && slots.contains(texture) && slots[texture].is_string();
+}
+
+void normalizeExportTextureSlots(std::string& data, Layered& pack, Source* vanilla) {
+    auto model = parseJson(data);
+    if (!model || !model->is_object()) return;
+    auto slots = model->find("textures");
+    auto elements = model->find("elements");
+    if (slots == model->end() || !slots->is_object() || elements == model->end() || !elements->is_array()) return;
+
+    bool changed = false;
+    for (auto& element : *elements) {
+        auto faces = element.find("faces");
+        if (faces == element.end() || !faces->is_object()) continue;
+        for (auto& face : *faces) {
+            auto value = face.find("texture");
+            if (value == face.end() || !value->is_string()) continue;
+            auto const& texture = value->get_ref<std::string const&>();
+            if (!isBareNumericSlot(texture, *slots)) continue;
+            auto literal = "assets/minecraft/textures/" + texture + ".png";
+            bool filtered = false;
+            if (pack.read(literal, nullptr, &filtered) || (!filtered && vanilla && vanilla->read(literal))) continue;
+            *value = "#" + texture;
+            changed = true;
+        }
+    }
+    if (changed) data = model->dump();
 }
 
 // ------------------------------------------------------------------ models
@@ -498,6 +626,35 @@ struct Face {
     bool        blend  = false; // uses translucent pixels (Bedrock draws it in a layer that supports blending)
     bool        cutout = false; // uses transparent pixels (Bedrock draws it in an alpha-tested layer)
 };
+
+constexpr uint32_t whiteItemTint = 0xffffff;
+struct ItemLayer {
+    std::string texture;
+    uint32_t tint = whiteItemTint;
+};
+
+std::optional<uint32_t> constantItemTint(ojson const& tint) {
+    if (!tint.is_object() || !tint.contains("type") || !tint["type"].is_string() || !tint.contains("value"))
+        return std::nullopt;
+    auto const& type = tint["type"].get_ref<std::string const&>();
+    if (type != "minecraft:constant" && type != "constant") return std::nullopt;
+    auto const& value = tint["value"];
+    if (value.is_number_integer()) {
+        if (value.is_number_unsigned() && value.get<uint64_t>() > INT32_MAX) return std::nullopt;
+        auto packed = value.get<int64_t>();
+        if (packed < INT32_MIN || packed > INT32_MAX) return std::nullopt;
+        return uint32_t(packed) & whiteItemTint;
+    }
+    if (!value.is_array() || value.size() != 3) return std::nullopt;
+    uint32_t packed = 0;
+    for (auto const& component : value) {
+        if (!component.is_number()) return std::nullopt;
+        auto channel = component.get<double>();
+        if (!std::isfinite(channel) || channel < 0 || channel > 1) return std::nullopt;
+        packed = (packed << 8) | uint32_t(channel * 255);
+    }
+    return packed;
+}
 // Rotate a crop in the full texture, preserving directed endpoints for mirrored UVs.
 void rotateTextureCrop(float (&uv)[4], int degrees) {
     auto [u1, v1, u2, v2] = uv;
@@ -783,6 +940,11 @@ public:
             }
             auto m = rawModel(cur);
             if (!m || !m->is_object()) {
+                // This built-in sprite parent declares no extra texture layers or block geometry.
+                if (!src.base && !m && nameSpace == "minecraft" && path == "item/generated" && !haveEl) {
+                    r.generatedItem = true;
+                    break;
+                }
                 if (!haveEl) missing.insert(cur);
                 break;
             }
@@ -814,39 +976,65 @@ public:
         return ref;
     }
 
-    std::vector<std::string> generatedItemLayers(std::string const& candidate, bool legacyItems) {
-        if (!candidate.starts_with("item/")) return {};
-        auto file = "assets/minecraft/items/" + candidate.substr(5) + ".json";
-        auto rid = "minecraft:" + candidate;
-        bool ownDefinition = false;
-        if (auto text = src.read(file)) {
-            auto definition = parseJson(*text);
-            if (!definition || !definition->is_object() || !definition->contains("model")) return {};
-            auto const& model = definition->at("model");
-            if (!model.is_object() || !model.contains("type") || !model["type"].is_string()
-                || !model.contains("model") || !model["model"].is_string()) return {};
-            auto type = model["type"].get<std::string>();
-            if (type != "minecraft:model" && type != "model") return {};
-            if (model.contains("tints") && (!model["tints"].is_array() || !model["tints"].empty())) return {};
-            auto [nameSpace, path] = splitId(model["model"].get<std::string>());
-            rid = nameSpace + ":" + path;
-            ownDefinition = src.inPack(file);
-        } else if (!legacyItems) return {};
-
+    bool appendGeneratedLayers(
+        std::string const& rid, ojson const* tints, std::vector<ItemLayer>& layers, bool& fromPack
+    ) {
         auto const& model = resolveModel(rid);
-        if (!model || !model->generatedItem || (!ownDefinition && !modelCache.at(rid).second)) return {};
-        std::vector<std::string> result;
+        if (!model || !model->generatedItem || (tints && !tints->is_array())) return false;
+        fromPack |= modelCache.at(rid).second;
+        auto before = layers.size();
         for (int i = 0; i < 5; ++i) {
             auto key = "layer" + std::to_string(i);
             if (!model->textures.contains(key)) break;
             auto texture = resolveTex("#" + key, model->textures);
-            if (!texture || texture->empty()) return {};
+            if (!texture || texture->empty() || layers.size() == 32) return false;
+            auto color = tints && size_t(i) < tints->size()
+                ? constantItemTint((*tints)[i]) : std::optional<uint32_t>{whiteItemTint};
+            if (!color) return false;
             auto [nameSpace, path] = splitId(*texture);
-            result.push_back(nameSpace + ":" + path);
+            layers.push_back({nameSpace + ":" + path, *color});
         }
+        return layers.size() != before;
+    }
+
+    bool collectItemLayers(ojson const& node, std::vector<ItemLayer>& layers, bool& fromPack, int depth = 0) {
+        if (depth == 16 || !node.is_object() || node.contains("transformation")
+            || !node.contains("type") || !node["type"].is_string()) return false;
+        auto const& type = node["type"].get_ref<std::string const&>();
+        if (type == "minecraft:empty" || type == "empty") return true;
+        if (type == "minecraft:composite" || type == "composite") {
+            auto children = node.find("models");
+            if (children == node.end() || !children->is_array()) return false;
+            for (auto const& child : *children)
+                if (!collectItemLayers(child, layers, fromPack, depth + 1)) return false;
+            return true;
+        }
+        if ((type != "minecraft:model" && type != "model") || !node.contains("model") || !node["model"].is_string())
+            return false;
+        auto [nameSpace, path] = splitId(node["model"].get<std::string>());
+        auto tints = node.find("tints");
+        return appendGeneratedLayers(nameSpace + ":" + path, tints == node.end() ? nullptr : &*tints, layers, fromPack);
+    }
+
+    std::vector<ItemLayer> generatedItemLayers(std::string const& candidate, bool legacyItems) {
+        if (!candidate.starts_with("item/")) return {};
+        auto file = "assets/minecraft/items/" + candidate.substr(5) + ".json";
+        auto id = "minecraft:" + candidate;
+        bool fromPack = false;
+        std::vector<ItemLayer> layers;
+        if (auto text = src.read(file)) {
+            auto definition = parseJson(*text);
+            if (!definition || !definition->is_object() || !definition->contains("model")) return {};
+            fromPack = src.inPack(file);
+            if (!collectItemLayers(definition->at("model"), layers, fromPack)) return {};
+        } else if (!legacyItems || !appendGeneratedLayers(id, nullptr, layers, fromPack)) {
+            return {};
+        }
+
+        if (!fromPack) return {};
         // The ordinary name mapping already represents an unchanged one-layer sprite.
-        if (result.size() == 1 && result.front() == "minecraft:" + candidate) return {};
-        return result;
+        if (layers.size() == 1 && layers.front().texture == id && layers.front().tint == whiteItemTint) return {};
+        return layers;
     }
 
     std::string texKey(std::string const& tid) {
@@ -1073,7 +1261,13 @@ public:
                 for (auto& [rawName, f] : e["faces"].items()) {
                     auto fname = alias(rawName);
                     if (!isFace(fname) || !f.is_object()) continue;
-                    auto tid = resolveTex(f.value("texture", std::string{}), res->textures);
+                    auto texture = f.value("texture", std::string{});
+                    // Some packs omit the '#' on numbered texture slots.
+                    if (isBareNumericSlot(texture, res->textures)
+                        && !src.read("assets/minecraft/textures/" + texture + ".png")) {
+                        texture.insert(texture.begin(), '#');
+                    }
+                    auto tid = resolveTex(std::move(texture), res->textures);
                     if (!tid) continue;
                     Face face;
                     if (f.contains("uv") && f["uv"].is_array() && f["uv"].size() == 4)
@@ -1081,6 +1275,14 @@ public:
                     else {
                         auto a = autoUv(fname, el.from, el.to);
                         std::copy(a.begin(), a.end(), face.uv);
+                    }
+                    if (std::ranges::any_of(face.uv, [](float uv) { return !std::isfinite(uv); })) {
+                        note("Invalid face UV: " + rid);
+                        continue;
+                    }
+                    if (std::ranges::any_of(face.uv, [](float uv) { return uv < 0 || uv > 16; })) {
+                        note("Clipped an out-of-tile face UV: " + rid);
+                        for (auto& uv : face.uv) uv = std::clamp(uv, 0.0f, 16.0f);
                     }
                     face.rot = ((f.value("rotation", 0) % 360) + 360) % 360;
                     frames(*tid); // remember whether the texture is animated
@@ -1331,7 +1533,7 @@ std::unordered_map<std::string, std::string> loadBedrockTerrain(fs::path const& 
     if (dir.empty() || !fs::is_directory(dir, ec)) return result;
     std::vector<fs::path> files, flipFiles;
     for (auto& e : fs::directory_iterator(dir, ec)) {
-        if (!e.path().filename().string().starts_with("vanilla")) continue;
+        if (!pathUtf8(e.path().filename()).starts_with("vanilla")) continue;
         auto textures = e.path() / "textures";
         if (fs::is_regular_file(textures / "terrain_texture.json", ec)) files.push_back(textures / "terrain_texture.json");
         if (fs::is_regular_file(textures / "flipbook_textures.json", ec)) flipFiles.push_back(textures / "flipbook_textures.json");
@@ -1460,18 +1662,20 @@ std::string layoutPng(std::string const& png, int deg, FrameLayout const* layout
     return result;
 }
 
-std::optional<std::string> generatedItemIcon(Converter& conv, std::vector<std::string> const& layers) {
+std::optional<std::string> generatedItemIcon(Converter& conv, std::vector<ItemLayer> const& layers) {
     if (layers.empty()) return std::nullopt;
     struct Image {
         std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels{nullptr, stbi_image_free};
         int width = 0, height = 0;
+        std::array<unsigned, 3> tint{};
     };
     std::vector<Image> images;
     int width = 1, height = 1;
     constexpr int maxDimension = 16384;
     constexpr int maxPixels = 16 * 1024 * 1024;
-    for (auto const& id : layers) {
-        auto [nameSpace, path] = splitId(id);
+    int64_t decodedPixels = 0;
+    for (auto const& layer : layers) {
+        auto [nameSpace, path] = splitId(layer.texture);
         std::optional<std::string> metadata;
         auto png = conv.src.read("assets/" + nameSpace + "/textures/" + path + ".png", &metadata);
         if (!png || png->size() > INT_MAX) return std::nullopt;
@@ -1489,9 +1693,12 @@ std::optional<std::string> generatedItemIcon(Converter& conv, std::vector<std::s
         auto nextHeight = std::lcm(int64_t(height), int64_t(image.height));
         if (nextWidth > maxDimension || nextHeight > maxDimension || nextHeight > maxPixels / nextWidth)
             return std::nullopt;
-        if (layers.size() == 1) return png;
+        if (layers.size() == 1 && layer.tint == whiteItemTint) return png;
+        decodedPixels += int64_t(image.width) * image.height;
+        if (decodedPixels > 5LL * maxPixels) return std::nullopt;
         width = int(nextWidth);
         height = int(nextHeight);
+        image.tint = {(layer.tint >> 16) & 255, (layer.tint >> 8) & 255, layer.tint & 255};
         image.pixels.reset(stbi_load_from_memory(reinterpret_cast<stbi_uc const*>(png->data()), int(png->size()),
                                                 &image.width, &image.height, &channels, 4));
         if (!image.pixels) return std::nullopt;
@@ -1509,8 +1716,10 @@ std::optional<std::string> generatedItemIcon(Converter& conv, std::vector<std::s
                 unsigned under = dest[3] * (255u - source[3]);
                 unsigned alpha = over + under;
                 if (!alpha) continue;
-                for (int rgb = 0; rgb < 3; ++rgb)
-                    dest[rgb] = (source[rgb] * over + dest[rgb] * under + alpha / 2) / alpha;
+                for (int rgb = 0; rgb < 3; ++rgb) {
+                    auto tinted = (source[rgb] * image.tint[rgb] + 127) / 255;
+                    dest[rgb] = (tinted * over + dest[rgb] * under + alpha / 2) / alpha;
+                }
                 dest[3] = (alpha + 127) / 255;
             }
         }
@@ -1526,7 +1735,9 @@ std::optional<std::string> generatedItemIcon(Converter& conv, std::vector<std::s
 ojson faceJson(Face const& f) {
     ojson j;
     j["tex"]  = f.tex;
-    j["uv"]   = {f.uv[0], f.uv[1], f.uv[2], f.uv[3]};
+    // UV locking and plane merging can derive new endpoints after baking.
+    j["uv"]   = ojson::array();
+    for (auto uv : f.uv) j["uv"].push_back(std::clamp(uv, 0.0f, 16.0f));
     j["rot"]  = f.rot;
     j["cull"] = f.cull.empty() ? ojson(nullptr) : ojson(f.cull);
     j["tint"] = f.tint;
@@ -1792,7 +2003,7 @@ std::string textureMapInputStamp(fs::path const& java, fs::path const& bedrock) 
     };
     std::error_code ec;
     for (auto const& entry : fs::directory_iterator(bedrock, ec)) {
-        if (!entry.path().filename().string().starts_with("vanilla") || !entry.is_directory(ec)) continue;
+        if (!pathUtf8(entry.path().filename()).starts_with("vanilla") || !entry.is_directory(ec)) continue;
         auto record = [&](char const* directory, auto const& matches) {
             for (auto const& file : fs::recursive_directory_iterator(entry.path() / directory, ec)) {
                 if (file.is_regular_file(ec) && matches(file.path())) add(file.path());
@@ -1803,11 +2014,11 @@ std::string textureMapInputStamp(fs::path const& java, fs::path const& bedrock) 
         });
         auto archives = entry.path() / "__brarchive";
         record("__brarchive", [&](fs::path const& path) {
-            return path.extension() == ".brarchive" && path.lexically_relative(archives).generic_string().starts_with("textures");
+            return path.extension() == ".brarchive" && pathUtf8(path.lexically_relative(archives)).starts_with("textures");
         });
     }
     std::sort(entries.begin(), entries.end());
-    std::string manifest = "texture-map-v3|" + fileStamp(java);
+    std::string manifest = "texture-map-v4|" + fileStamp(java);
     for (auto const& entry : entries) manifest += "\n" + entry;
     return sha1Hex(manifest);
 }
@@ -1817,7 +2028,7 @@ ConvertResult convertPack(ConvertOptions const& opt) {
     Layered       src;
     if (!opt.vanillaJar.empty()) {
         src.base = openSource(opt.vanillaJar);
-        if (!src.base) r.notes.push_back("Cannot open the Java client jar (continuing without vanilla models): " + opt.vanillaJar.string());
+        if (!src.base) r.notes.push_back("Cannot open the Java client jar (continuing without vanilla models): " + pathUtf8(opt.vanillaJar));
     }
     auto javaFormat = resourceFormat(src.base.get());
     // Java 1.21.5 (resource format 55) introduced negation per term.
@@ -1828,44 +2039,23 @@ ConvertResult convertPack(ConvertOptions const& opt) {
         std::string packError;
         auto pack = openSource(input.path, &packError);
         if (!pack) {
-            r.error = (packError.empty() ? "Cannot open the pack" : packError) + std::string(": ") + input.path.string();
+            r.error = (packError.empty() ? "Cannot open the pack" : packError) + std::string(": ") + pathUtf8(input.path);
             return r;
         }
         auto filter = readResourceFilter(*pack, r.notes);
-        applyOverlays(pack, javaFormat, r.notes);
-        // Respackopts settings belong to each Java pack.
-        if (auto text = pack->read("respackopts.json5")) {
-            if (auto j = rpo::parseJson5(*text); j && j->is_object() && j->contains("conf")) {
-                auto const&  conf = (*j)["conf"];
-                rpo::Options opts;
-                rpo::flatten(conf, "", opts);
-                bool wrote = false;
-                if (!input.options.empty()) {
-                    if (auto user = readFile(input.options)) {
-                        if (auto u = rpo::parseJson5(*user)) {
-                            rpo::Options uv;
-                            rpo::flatten(*u, "", uv);
-                            for (auto& [k, v] : uv)
-                                if (opts.count(k)) opts[k] = v;
-                        }
-                    } else {
-                        writeFile(input.options, rpo::unflatten(conf, opts).dump(2));
-                        wrote = true;
-                    }
-                }
-                r.notes.push_back(
-                    "Using " + std::to_string(opts.size()) + " Respackopts settings"
-                    + (input.options.empty() ? std::string{} : (wrote ? " (wrote the defaults to: " : " (") + input.options.string() + ")")
-                );
-                pack = std::make_unique<RpoSource>(std::move(pack), std::move(opts));
-            }
+        auto format = javaFormat;
+        if (!format) {
+            auto text = pack->read("pack.mcmeta");
+            if (auto metadata = text ? parseJson(*text) : std::nullopt) format = declaredPackFormat(*metadata);
         }
+        applyOverlays(pack, format, r.notes);
+        applyPackOptions(pack, input.options, r.notes);
         src.packs.push_back({std::move(pack), std::move(filter)});
     }
     auto stateText = readFile(opt.stateMap);
     auto table     = stateText ? parseJson(*stateText) : std::nullopt;
     if (!table || !table->is_object()) {
-        r.error = "Cannot read the block state map: " + opt.stateMap.string();
+        r.error = "Cannot read the block state map: " + pathUtf8(opt.stateMap);
         return r;
     }
 
@@ -2069,7 +2259,7 @@ ConvertResult convertPack(ConvertOptions const& opt) {
     auto            marker = opt.outPack / "jpb_generated.txt";
     if (fs::exists(opt.outPack, ec)) {
         if (!fs::exists(marker, ec)) {
-            r.error = "The output location contains something other than JavaPackBridge output: " + opt.outPack.string();
+            r.error = "The output location contains something other than JavaPackBridge output: " + pathUtf8(opt.outPack);
             return r;
         }
         fs::remove_all(opt.outPack, ec);
@@ -2176,25 +2366,7 @@ ConvertResult convertPack(ConvertOptions const& opt) {
             appendFlipbook(full, {{"flipbook_texture", data[key]["textures"]}, {"atlas_tile", key}});
     // Use the Java pack's icon and description (easier to tell apart in the settings screen)
     if (auto icon = src.packs.back().source->read("pack.png")) writeFile(opt.outPack / "pack_icon.png", *icon);
-    std::string description;
-    if (auto meta = src.packs.back().source->read("pack.mcmeta")) {
-        if (auto j = parseJson(*meta); j && j->is_object() && j->contains("pack")) {
-            // The description is a string or text components ({"text": ...} or an array)
-            std::function<void(ojson const&)> flat = [&](ojson const& t) {
-                if (t.is_string()) description += t.get<std::string>();
-                else if (t.is_array())
-                    for (auto& x : t) flat(x);
-                else if (t.is_object()) {
-                    if (t.contains("text")) flat(t["text"]);
-                    if (t.contains("extra")) flat(t["extra"]);
-                }
-            };
-            if ((*j)["pack"].contains("description")) flat((*j)["pack"]["description"]);
-        }
-    }
-    // strip color codes
-    for (size_t i; (i = description.find("\xC2\xA7")) != std::string::npos;)
-        description.erase(i, std::min<size_t>(3, description.size() - i));
+    auto description = javaPackDescription(*src.packs.back().source);
     if (!description.empty()) description += "\n";
     description += "Java resource pack (converted by JavaPackBridge)";
     ojson manifest;
@@ -2343,13 +2515,15 @@ ConvertResult convertPack(ConvertOptions const& opt) {
         data[key] = {{"textures", rel}};
         ++r.textures;
     }
-    ojson terrain;
-    terrain["resource_pack_name"] = opt.name;
-    terrain["texture_name"]       = "atlas.terrain";
-    terrain["padding"]            = 8;
-    terrain["num_mip_levels"]     = 4;
-    terrain["texture_data"]       = data;
-    writeFile(opt.outPack / "textures" / "terrain_texture.json", terrain.dump(1));
+    if (!data.empty()) {
+        ojson terrain;
+        terrain["resource_pack_name"] = opt.name;
+        terrain["texture_name"]       = "atlas.terrain";
+        terrain["padding"]            = 8;
+        terrain["num_mip_levels"]     = 4;
+        terrain["texture_data"]       = std::move(data);
+        writeFile(opt.outPack / "textures" / "terrain_texture.json", terrain.dump(1));
+    }
     // The shared marker lets the mod ask the game which Java pack was resolved as the upper one.
     writeFile(opt.outPack / "jpb" / "model-owner.json", ojson{{"uuid", opt.packUuid}}.dump());
 
@@ -2363,7 +2537,7 @@ ConvertResult convertPack(ConvertOptions const& opt) {
     root["bedrock"]  = std::move(bedrock);
     if (!inheritedVariants.empty()) root["inherited_variants"] = std::move(inheritedVariants);
     if (!writeFile(opt.outModels, root.dump())) {
-        r.error = "Cannot write models.json: " + opt.outModels.string();
+        r.error = "Cannot write models.json: " + pathUtf8(opt.outModels);
         return r;
     }
     if (!conv.missing.empty()) {
@@ -2405,7 +2579,7 @@ std::map<std::string, BedrockTex> readBedrockTextures(fs::path const& root) {
     std::error_code                   ec;
     std::vector<std::pair<std::vector<int>, fs::path>> dirs;
     for (auto& e : fs::directory_iterator(root, ec)) {
-        auto n = e.path().filename().string();
+        auto n = pathUtf8(e.path().filename());
         if (n == "vanilla") dirs.emplace_back(std::vector<int>{}, e.path());
         else if (n.starts_with("vanilla_")) {
             auto v = packVersion(n);
@@ -2424,14 +2598,14 @@ std::map<std::string, BedrockTex> readBedrockTextures(fs::path const& root) {
         // loose files
         for (auto& e : fs::recursive_directory_iterator(dir / "textures", ec)) {
             if (!e.is_regular_file()) continue;
-            auto rel = fs::relative(e.path(), dir, ec).generic_string();
+            auto rel = pathUtf8(fs::relative(e.path(), dir, ec));
             if (auto d = readFile(e.path())) put(rel, std::move(*d));
         }
         // Packed files (.brarchive): 8-byte magic, count, version; one 256-byte entry each (name length, name, offset, size), followed by data
         auto ar = dir / "__brarchive";
         for (auto& e : fs::recursive_directory_iterator(ar, ec)) {
             if (!e.is_regular_file() || e.path().extension() != ".brarchive") continue;
-            auto relDir = fs::relative(e.path(), ar, ec).generic_string();
+            auto relDir = pathUtf8(fs::relative(e.path(), ar, ec));
             relDir      = relDir.substr(0, relDir.size() - std::string(".brarchive").size());
             if (!relDir.starts_with("textures")) continue;
             auto d = readFile(e.path());
@@ -2546,12 +2720,33 @@ std::string bedrockCategory(std::string const& javaCat) {
 
 TextureMap buildTextureMap(fs::path const& vanillaJar, fs::path const& bedrockPacks, std::vector<std::string>& notes) {
     TextureMap out;
-    auto       jar = openSource(vanillaJar);
+    auto       jar = vanillaJar.empty() ? nullptr : openSource(vanillaJar);
+    auto bedrock = readBedrockTextures(bedrockPacks);
     if (!jar) {
-        notes.push_back("No Java client jar, so texture-only overrides are unavailable");
+        constexpr std::string_view blockRoot = "textures/blocks/";
+        constexpr std::string_view itemRoot = "textures/items/";
+        std::map<std::string, std::vector<std::string>> blockAliases;
+        for (auto const& [javaName, bedrockName] : kJavaToBedrockFile) {
+            if (javaName != bedrockName) blockAliases[bedrockName].push_back("block/" + javaName);
+        }
+        for (auto const& [path, _] : bedrock) {
+            if (path.starts_with(blockRoot)) {
+                auto name = path.substr(blockRoot.size());
+                auto& candidates = out[path];
+                candidates = blockAliases[name];
+                std::ranges::sort(candidates);
+                candidates.push_back("block/" + name);
+                candidates.push_back("blocks/" + name);
+            } else if (path.starts_with(itemRoot)) {
+                auto name = path.substr(itemRoot.size());
+                out[path] = {"item/" + name, "items/" + name};
+            }
+        }
+        if (!vanillaJar.empty()) notes.push_back("Cannot open the Java client jar: " + pathUtf8(vanillaJar));
+        notes.push_back("Texture map without a Java jar: " + std::to_string(out.size())
+            + " Bedrock block and item paths matched by name or known alias");
         return out;
     }
-    auto bedrock = readBedrockTextures(bedrockPacks);
 
     // Java vanilla textures
     struct JavaTex {

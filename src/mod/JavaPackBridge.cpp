@@ -271,7 +271,7 @@ struct ModelSet {
 
 // One Bedrock resource pack is created per Java pack (toggle them in the game's resource pack list)
 constexpr char const* kPackPrefix       = "JavaPackBridge_";
-constexpr int         kConverterVersion = 40; // Bump when the conversion changes (rebuilds the cache)
+constexpr int         kConverterVersion = 45; // Bump when the conversion changes (rebuilds the cache)
 
 // ------------------------------------------------------------------ state
 
@@ -433,14 +433,14 @@ bool JavaPackBridge::loadModels(std::vector<ModelInput> const& files, NativeBloc
   for (auto const& [file, packName, layer] : files) {
     std::ifstream in(file, std::ios::binary);
     if (!in) {
-        getSelf().getLogger().warn("{} is missing", file.string());
+        getSelf().getLogger().warn("{} is missing", pathUtf8(file));
         continue;
     }
     json root = json::parse(in, nullptr, false);
     auto version = root.is_object() ? root.value("version", 0) : 0;
     if ((version != 2 && version != 3) || !root.contains("variants") || !root["variants"].is_array()
         || !root.contains("bedrock") || !root["bedrock"].is_object()) {
-        getSelf().getLogger().error("Cannot read {}", file.string());
+        getSelf().getLogger().error("Cannot read {}", pathUtf8(file));
         continue;
     }
     if (!set->pack.empty()) set->pack += " + ";
@@ -594,7 +594,7 @@ void JavaPackBridge::loadConfig(std::filesystem::path const& file) {
     json c = json::parse(in, nullptr, false);
     in.close();
     if (c.is_discarded()) {
-        getSelf().getLogger().error("Cannot read {}; running with defaults", file.string());
+        getSelf().getLogger().error("Cannot read {}; running with defaults", pathUtf8(file));
         return;
     }
     int version              = c.value("version", 1);
@@ -621,7 +621,7 @@ void JavaPackBridge::loadConfig(std::filesystem::path const& file) {
         }
     }
     if (version < kConfigVersion) {
-        getSelf().getLogger().info("Rewrote {} in the new format", file.string());
+        getSelf().getLogger().info("Rewrote {} in the new format", pathUtf8(file));
         saveConfig();
     }
 }
@@ -1663,7 +1663,7 @@ bool replaceOwnFolder(fs::path const& src, fs::path const& dst, std::string& err
     std::error_code ec;
     if (fs::exists(dst, ec)) {
         if (!fs::exists(dst / "jpb_generated.txt", ec)) {
-            error = "The destination contains something other than JavaPackBridge output: " + dst.string();
+            error = "The destination contains something other than JavaPackBridge output: " + pathUtf8(dst);
             return false;
         }
         fs::remove_all(dst, ec);
@@ -1706,18 +1706,19 @@ std::vector<std::string> JavaPackBridge::listPacks() const {
 }
 
 fs::path JavaPackBridge::findJavaJar() const {
+    if (mConfig.javaJar == "-") return {};
     if (!mConfig.javaJar.empty()) return fs::u8path(mConfig.javaJar);
     // If Java Edition is installed, read vanilla models from its client jar (newest 1.x preferred)
     std::vector<std::pair<std::vector<int>, fs::path>> found;
     std::error_code                                    ec;
     auto                                               appdata = envPath(L"APPDATA");
     for (auto& e : fs::directory_iterator(appdata / ".minecraft" / "versions", ec)) {
-        auto v   = e.path().filename().string();
+        auto v   = pathUtf8(e.path().filename());
         auto jar = e.path() / (v + ".jar");
         if (auto parts = versionParts(v); !parts.empty() && fs::exists(jar, ec)) found.emplace_back(parts, jar);
     }
     for (auto& e : fs::directory_iterator(appdata / "PrismLauncher" / "libraries" / "com" / "mojang" / "minecraft", ec)) {
-        auto v   = e.path().filename().string();
+        auto v   = pathUtf8(e.path().filename());
         auto jar = e.path() / ("minecraft-" + v + "-client.jar");
         if (auto parts = versionParts(v); !parts.empty() && fs::exists(jar, ec)) found.emplace_back(parts, jar);
     }
@@ -1741,11 +1742,6 @@ void JavaPackBridge::prepareTextureMap() {
     auto bedrock = fs::current_path() / "data" / "resource_packs";
     auto stamp = textureMapInputStamp(jar, bedrock);
     mTextureMapStamp = stamp;
-    if (jar.empty()) {
-        mTextureMap.clear();
-        getSelf().getLogger().warn("No Java client jar found, so texture-only packs cannot be converted");
-        return;
-    }
     auto file  = getSelf().getDataDir() / "texture_map.json";
     if (loadTextureMap(file, stamp, mTextureMap)) return;
     getSelf().getLogger().info("Building the Java/Bedrock texture map (first run only)");
@@ -1770,17 +1766,17 @@ JavaPackBridge::Prepared JavaPackBridge::prepare(std::string const& name) {
     auto state     = getSelf().getDataDir() / "blockstate_mappings.json";
     std::error_code ec;
     if (!fs::exists(src, ec)) {
-        p.error = "Pack not found: " + src.string();
+        p.error = "Pack not found: " + pathUtf8(src);
         return p;
     }
     if (!fs::exists(state, ec)) {
-        p.error = "Block state map not found: " + state.string();
+        p.error = "Block state map not found: " + pathUtf8(state);
         return p;
     }
     // Respackopts settings ("<pack name>.options.json" in the packs folder; created from the pack defaults during conversion)
     auto options      = packsDir() / fs::u8path(name + ".options.json");
     auto makeStamp    = [&] {
-        return "v" + std::to_string(kConverterVersion) + "|" + mTextureMapStamp + "|" + fileStamp(src) + "|" + jar.string() + "|"
+        return "v" + std::to_string(kConverterVersion) + "|" + mTextureMapStamp + "|" + fileStamp(src) + "|" + pathUtf8(jar) + "|"
              + (jar.empty() ? "" : fileStamp(jar)) + "|" + fileStamp(state) + "|"
              + (fs::exists(options, ec) ? fileStamp(options) : std::string{});
     };
@@ -1793,7 +1789,7 @@ JavaPackBridge::Prepared JavaPackBridge::prepare(std::string const& name) {
     }
 
     auto& log = getSelf().getLogger();
-    log.info("Converting {} (Java client: {})", name, jar.empty() ? "not found" : jar.string());
+    log.info("Converting {} (Java client: {})", name, jar.empty() ? "not found" : pathUtf8(jar));
     auto           t0 = std::chrono::steady_clock::now();
     ConvertOptions opt;
     opt.pack         = src;
@@ -1994,7 +1990,7 @@ bool JavaPackBridge::enable() {
     // Clean up packs removed from the packs folder (only folders this mod created)
     std::error_code ec;
     for (auto& e : fs::directory_iterator(dev, ec)) {
-        auto n = e.path().filename().string();
+        auto n = pathUtf8(e.path().filename());
         if ((n == "JavaPackBridge" || n.starts_with(kPackPrefix)) && !folders.count(n)
             && fs::exists(e.path() / "jpb_generated.txt", ec)) {
             fs::remove_all(e.path(), ec);
@@ -2006,7 +2002,7 @@ bool JavaPackBridge::enable() {
         mPacks = std::move(ready);
     }
     if (packs().empty())
-        getSelf().getLogger().warn("Put Java resource packs (zip) into {}", packsDir().string());
+        getSelf().getLogger().warn("Put Java resource packs (zip) into {}", pathUtf8(packsDir()));
 
     JpbTessellateInWorldHook::hook();
     JpbTessellateBlockInWorldHook::hook();

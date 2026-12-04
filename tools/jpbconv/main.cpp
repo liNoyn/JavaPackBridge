@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <string_view>
 
 #include "mod/Converter.h"
 
@@ -10,10 +11,11 @@ namespace fs = std::filesystem;
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 6) {
-        std::puts("jpbconv <pack> <out> <jar> <bedrock resource_packs> <blockstate_mappings.json> [lower packs, bottom to top]");
+        std::puts("jpbconv <pack> <out> <jar or -> <bedrock resource_packs> <blockstate_mappings.json> [lower packs, bottom to top]");
         return 2;
     }
     fs::path pack = argv[1], out = argv[2], jar = argv[3], bedrock = argv[4], states = argv[5];
+    if (jar == L"-") jar.clear();
     auto     t0 = std::chrono::steady_clock::now();
     std::vector<std::string> notes;
     jpb::TextureMap          map;
@@ -31,7 +33,7 @@ int wmain(int argc, wchar_t** argv) {
     opt.stateMap     = states;
     opt.outModels    = out / "models.json";
     opt.outPack      = out / "resource_pack";
-    opt.name         = pack.filename().string();
+    opt.name         = jpb::pathUtf8(pack.filename());
     opt.keyTag       = jpb::sha1Hex(opt.name).substr(0, 6);
     opt.packTitle    = "Java: test";
     opt.packUuid     = jpb::uuidFromHex(jpb::sha1Hex("test"), 0);
