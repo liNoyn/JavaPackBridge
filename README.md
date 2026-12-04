@@ -1,4 +1,6 @@
-# JavaPackBridge
+# Kiln
+
+*Formerly JavaPackBridge.*
 
 A [LeviLamina](https://github.com/LiteLDev/LeviLamina) **client** mod for Minecraft Bedrock Edition on Windows that draws the block models of **Java Edition resource packs**.
 
@@ -26,11 +28,15 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 
 ## Install
 
-1. Build the mod (see [Build](#build)) and copy `bin/JavaPackBridge` into your game's `mods` folder.
-2. Download [`blockstate_mappings.json`](https://github.com/RaphiMC/ViaBedrock/blob/main/src/main/resources/assets/viabedrock/data/custom/blockstate_mappings.json) from ViaBedrock and place it at `mods/JavaPackBridge/data/blockstate_mappings.json`. ViaBedrock is licensed under the GPL; this project only reads the file as input.
-3. Put Java resource packs into `mods/JavaPackBridge/packs/`.
+1. Build the mod (see [Build](#build)) and copy `bin/Kiln` into your game's `mods` folder.
+2. Download [`blockstate_mappings.json`](https://github.com/RaphiMC/ViaBedrock/blob/main/src/main/resources/assets/viabedrock/data/custom/blockstate_mappings.json) from ViaBedrock and place it at `mods/Kiln/data/blockstate_mappings.json`. ViaBedrock is licensed under the GPL; this project only reads the file as input.
+3. Put Java resource packs into `mods/Kiln/packs/`.
 4. Start the game. The first launch takes longer because textures are matched and packs are converted.
 5. On the home screen, open **Settings → Global Resources** and activate the packs whose names start with `Java:`.
+
+### Upgrading from JavaPackBridge
+
+Remove the old `mods/JavaPackBridge` folder (or disable that mod) before starting Kiln; Kiln stays off while the old mod is enabled. On its first start Kiln copies the old `packs` folder, `config.json` and `blockstate_mappings.json` when its own are missing. Converted packs keep their UUIDs, so packs you had active stay active.
 
 ### Switching packs inside a world
 
@@ -42,14 +48,14 @@ Java packs are converted at startup, so a pack newly dropped into the `packs` fo
 
 | File | Purpose |
 | --- | --- |
-| `mods/JavaPackBridge/data/config.json` | `enabled`, `javaJar`, `developmentPacks`, and the face orientation table |
-| `mods/JavaPackBridge/packs/<pack file name>.options.json` | Respackopts settings for one pack. Created with the pack's defaults; edit it and restart the game |
+| `mods/Kiln/data/config.json` | `enabled`, `javaJar`, `developmentPacks`, and the face orientation table |
+| `mods/Kiln/packs/<pack file name>.options.json` | Respackopts settings for one pack. Created with the pack's defaults; edit it and restart the game |
 
 ## Limitations
 
 - Converts Java blocks, block textures, and flat icons for mapped vanilla items. For Java 1.21.4 item definitions, static generated models, composites of those models, and constant RGB tints can be baked into a Bedrock item texture. Item 3D geometry, runtime item conditions, entity models, GUI, fonts, sounds, shaders, and mod-specific extensions remain unsupported.
-- Switching packs inside a world is new and has been tested on few setups. Restart the game if textures look wrong after a switch.
-- On Bedrock 1.26.60.05, switching worlds in the same session can crash with converted Bedrock packs. The crash reproduced with a converted Faithful 32x pack active and the JavaPackBridge mod unloaded. The same worlds switched successfully with their resource packs removed. The underlying cause is still unknown.
+- Switching packs inside a world is new and has been tested on few setups. Adding a pack shows the game's own loading screen for about 20 seconds; removing one takes about 2 seconds. Restart the game if textures look wrong after a switch.
+- On Bedrock 1.26.60.05, switching worlds in the same session can crash with converted Bedrock packs. The crash reproduced with a converted Faithful 32x pack active and the mod unloaded. The same worlds switched successfully with their resource packs removed. The underlying cause is still unknown.
 - Offline checks against 105 distributed packs found problems that are still open:
   - some packs reference textures or models absent from both the selected packs and vanilla,
   - faces with out-of-range texture coordinates are clipped to the tile and may look different.
@@ -64,7 +70,7 @@ xmake f -y -p windows -a x64 -m release
 xmake
 ```
 
-The mod is written to `bin/JavaPackBridge/`.
+The mod is written to `bin/Kiln/`.
 
 ### Tests
 

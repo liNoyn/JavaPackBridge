@@ -50,7 +50,8 @@ std::optional<std::string> readFile(fs::path const& p) {
     return ss.str();
 }
 
-bool writeFile(fs::path const& p, std::string_view data) {
+bool writeFile(fs::path const& pIn, std::string_view data) {
+    auto const      p = longPath(pIn);
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
     std::ofstream out(p, std::ios::binary | std::ios::trunc);
@@ -2259,13 +2260,13 @@ ConvertResult convertPack(ConvertOptions const& opt) {
     auto            marker = opt.outPack / "jpb_generated.txt";
     if (fs::exists(opt.outPack, ec)) {
         if (!fs::exists(marker, ec)) {
-            r.error = "The output location contains something other than JavaPackBridge output: " + pathUtf8(opt.outPack);
+            r.error = "The output location contains something other than Kiln output: " + pathUtf8(opt.outPack);
             return r;
         }
-        fs::remove_all(opt.outPack, ec);
+        fs::remove_all(longPath(opt.outPack), ec);
     }
     fs::create_directories(opt.outPack, ec);
-    writeFile(marker, "This folder was created by JavaPackBridge. Its contents are recreated on every launch.\n");
+    writeFile(marker, "This folder was created by Kiln. Its contents are recreated on every launch.\n");
 
     NativeFlipbooks nativeFlipbooks;
     auto bedrockFiles = loadBedrockTerrain(opt.bedrockPacks, nativeFlipbooks);
@@ -2368,7 +2369,7 @@ ConvertResult convertPack(ConvertOptions const& opt) {
     if (auto icon = src.packs.back().source->read("pack.png")) writeFile(opt.outPack / "pack_icon.png", *icon);
     auto description = javaPackDescription(*src.packs.back().source);
     if (!description.empty()) description += "\n";
-    description += "Java resource pack (converted by JavaPackBridge)";
+    description += "Java resource pack (converted by Kiln)";
     ojson manifest;
     manifest["format_version"] = 2;
     manifest["header"]         = {

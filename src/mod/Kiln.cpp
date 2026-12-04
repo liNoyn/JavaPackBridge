@@ -1,7 +1,7 @@
-// JavaPackBridge: draws Java Edition resource pack block models in Bedrock Edition
+// Kiln: draws Java Edition resource pack block models in Bedrock Edition
 //
 // How it works
-//  - Java packs placed in mods/JavaPackBridge/packs (zip or folder) are converted at startup into
+//  - Java packs placed in mods/Kiln/packs (zip or folder) are converted at startup into
 //    models.json (boxes and faces per state) and a Bedrock resource pack (textures) by Converter.cpp; results are cached
 //  - The generated resource packs go into the development pack folder and are enabled from the game's Global Resources screen
 //  - BlockTessellator::tessellateInWorld picks out target blocks, and the vanilla box renderer tessellateBlockInWorld
@@ -272,18 +272,19 @@ struct ModelSet {
 };
 
 // One Bedrock resource pack is created per Java pack (toggle them in the game's resource pack list)
-constexpr char const* kPackPrefix       = "JavaPackBridge_";
+constexpr char const* kPackPrefix       = "Kiln_";
+constexpr char const* kOldPackPrefix    = "JavaPackBridge_"; // folders made before the rename (removed at startup)
 constexpr int         kConverterVersion = 45; // Bump when the conversion changes (rebuilds the cache)
 
 // ------------------------------------------------------------------ state
 
-class JavaPackBridge {
+class Kiln {
 public:
-    static JavaPackBridge& getInstance() {
-        static auto* instance = new JavaPackBridge;
+    static Kiln& getInstance() {
+        static auto* instance = new Kiln;
         return *instance;
     }
-    JavaPackBridge() : mSelf(*ll::mod::NativeMod::current()) {}
+    Kiln() : mSelf(*ll::mod::NativeMod::current()) {}
     [[nodiscard]] ll::mod::NativeMod& getSelf() const { return mSelf; }
 
     bool load();
@@ -381,7 +382,7 @@ private:
     std::unordered_set<std::string> mLogged;
 };
 
-bool JavaPackBridge::atlasUV(std::string const& name, TextureUVCoordinateSet& out) {
+bool Kiln::atlasUV(std::string const& name, TextureUVCoordinateSet& out) {
     uint64_t generation;
     {
         std::shared_lock lock(mTexMutex);
@@ -429,7 +430,7 @@ bool JavaPackBridge::atlasUV(std::string const& name, TextureUVCoordinateSet& ou
     return ok;
 }
 
-bool JavaPackBridge::loadModels(std::vector<ModelInput> const& files, NativeBlockLayers const& nativeLayers) {
+bool Kiln::loadModels(std::vector<ModelInput> const& files, NativeBlockLayers const& nativeLayers) {
   if (files.empty()) return false;
   auto set = std::make_shared<ModelSet>();
   for (auto const& [file, packName, layer] : files) {
@@ -569,7 +570,7 @@ bool JavaPackBridge::loadModels(std::vector<ModelInput> const& files, NativeBloc
 // Orientation notation in config.json: "x" as is, "-x" mirrored across the block, "~x" mirrored within the box
 constexpr int kConfigVersion = 4;
 
-void JavaPackBridge::saveConfig() const {
+void Kiln::saveConfig() const {
     json out;
     out["version"]          = kConfigVersion;
     out["enabled"]          = mConfig.enabled;
@@ -587,7 +588,7 @@ void JavaPackBridge::saveConfig() const {
     std::ofstream(getSelf().getDataDir() / "config.json", std::ios::binary) << out.dump(2);
 }
 
-void JavaPackBridge::loadConfig(std::filesystem::path const& file) {
+void Kiln::loadConfig(std::filesystem::path const& file) {
     std::ifstream in(file, std::ios::binary);
     if (!in) {
         saveConfig(); // write it out so it can be edited by hand
@@ -628,7 +629,34 @@ void JavaPackBridge::loadConfig(std::filesystem::path const& file) {
     }
 }
 
-bool JavaPackBridge::load() { return true; }
+// The mod was called JavaPackBridge before. Both hook the same functions, so Kiln stays off while the old mod is
+// still enabled, and on first start it takes over the old packs folder and settings (copies; the old folder is left).
+bool Kiln::load() {
+    namespace fs = std::filesystem;
+    auto const      self = getSelf().getModDir();
+    auto const      old  = self.parent_path() / "JavaPackBridge";
+    std::error_code ec;
+    if (fs::exists(old / "manifest.json", ec)) {
+        getSelf().getLogger().error(
+            "The old JavaPackBridge mod is still installed at {}. Remove or disable it, then restart; Kiln stays off until then",
+            pathUtf8(old)
+        );
+        return false;
+    }
+    if (!fs::is_directory(old, ec)) return true;
+    auto copyOver = [&](fs::path const& from, fs::path const& to) {
+        if (!fs::exists(from, ec) || fs::exists(to, ec)) return;
+        fs::create_directories(to.parent_path(), ec);
+        fs::copy(longPath(from), longPath(to), fs::copy_options::recursive, ec);
+        if (!ec) getSelf().getLogger().info("Copied {} from the old JavaPackBridge folder", pathUtf8(to.filename()));
+    };
+    if (fs::is_empty(self / "packs", ec) || !fs::exists(self / "packs", ec)) {
+        fs::remove(self / "packs", ec);
+        copyOver(old / "packs", self / "packs");
+    }
+    for (char const* file : {"config.json", "blockstate_mappings.json"}) copyOver(old / "data" / file, self / "data" / file);
+    return true;
+}
 
 // ------------------------------------------------------------- rendering
 
@@ -673,14 +701,14 @@ std::string bedrockStateKey(CompoundTag const& id) {
 BlockInfo blockInfo(Block const& block) {
     thread_local std::unordered_map<uint64, BlockInfo> cache;
     thread_local uint32_t                              gen = 0;
-    if (auto g = JavaPackBridge::getInstance().generation(); g != gen) {
+    if (auto g = Kiln::getInstance().generation(); g != gen) {
         cache.clear(); // packs changed
         gen = g;
     }
     uint64 hash = block.mSerializationIdHash;
     if (auto it = cache.find(hash); it != cache.end()) return it->second;
 
-    auto&       mod   = JavaPackBridge::getInstance();
+    auto&       mod   = Kiln::getInstance();
     BlockInfo   info;
     auto const& name  = block.getTypeName();
     auto        state = bedrockStateKey(block.mSerializationId.get());
@@ -989,10 +1017,10 @@ Variant const* resolve(BlockInfo const& info, Block const& block, BlockPos const
         key += k + "=" + val;
     }
     if (info.dynamic == Dynamic::Piston || info.dynamic == Dynamic::NoteBlock || info.dynamic == Dynamic::Power)
-        JavaPackBridge::getInstance().logOnce("dynkey:" + block.getTypeName() + key, block.getTypeName() + " shape: " + key);
+        Kiln::getInstance().logOnce("dynkey:" + block.getTypeName() + key, block.getTypeName() + " shape: " + key);
     auto it = info.states->find(key);
     if (it == info.states->end()) {
-        JavaPackBridge::getInstance().logOnce("dyn:" + block.getTypeName(), block.getTypeName() + " shape [" + key + "] is not in the models");
+        Kiln::getInstance().logOnce("dyn:" + block.getTypeName(), block.getTypeName() + " shape [" + key + "] is not in the models");
         return nullptr;
     }
     return &info.set->variants[it->second];
@@ -1062,7 +1090,7 @@ LL_TYPE_INSTANCE_HOOK(
     BlockPos const& pos,
     bool            useCalcWithCache
 ) {
-    auto& mod = jpb::JavaPackBridge::getInstance();
+    auto& mod = jpb::Kiln::getInstance();
     if (!mod.config().enabled || jpb::tInside) return origin(tessellator, block, pos, useCalcWithCache);
     auto const info = jpb::blockInfo(block);
     if (!info.has()) return origin(tessellator, block, pos, useCalcWithCache);
@@ -1111,7 +1139,7 @@ LL_TYPE_INSTANCE_HOOK(
     if (cur.done) return true; // do not draw the remaining vanilla boxes (the second box of stairs etc.)
     cur.done = true;
 
-    auto&        mod    = jpb::JavaPackBridge::getInstance();
+    auto&        mod    = jpb::Kiln::getInstance();
     BlockSource* region = mRegion;
     auto const* model = cur.model;
     // Registry Blocks end their lifetime when the world changes. Do not hold them in statics.
@@ -1237,7 +1265,7 @@ LL_TYPE_INSTANCE_HOOK(JpbVertexHook, ll::memory::HookPriority::Normal, Tessellat
             && jpb::gUvReports.fetch_add(1, std::memory_order_relaxed) < 64) {
             auto const& p = jpb::tCurrent.pos;
             auto const& e = *trace.element;
-            jpb::JavaPackBridge::getInstance().getSelf().getLogger().warn(
+            jpb::Kiln::getInstance().getSelf().getLogger().warn(
                 "UV out of range block={} face={} vertex={} pos=({},{},{}) point=({},{},{}) from=({},{},{}) to=({},{},{}) uv=({},{}) tile=({},{})-({},{})",
                 jpb::tCurrent.block->getTypeName(), trace.facing, trace.vertex,
                 p.x, p.y, p.z, x, y, z, e.from[0], e.from[1], e.from[2], e.to[0], e.to[1], e.to[2],
@@ -1252,7 +1280,7 @@ LL_TYPE_INSTANCE_HOOK(JpbVertexHook, ll::memory::HookPriority::Normal, Tessellat
         auto        fmtUv = [](std::optional<glm::vec2> const& v) {
             return v ? fmt::format("({:.5f},{:.5f})", v->x, v->y) : std::string("none");
         };
-        jpb::JavaPackBridge::getInstance().getSelf().getLogger().info(
+        jpb::Kiln::getInstance().getSelf().getLogger().info(
             "debug vertex ({:.4f},{:.4f},{:.4f}) uv0 {} uv1 {} uv2 {} color {} matrix {} post offset {:.2f},{:.2f},{:.2f}",
             x, y, z,
             fmtUv(uv[0]), fmtUv(uv[1]), fmtUv(uv[2]),
@@ -1274,9 +1302,9 @@ LL_TYPE_STATIC_HOOK(
     ResourcePackManager& packManager,
     Experiments const&   experiments
 ) {
-    jpb::JavaPackBridge::getInstance().selectFromStack(packManager);
+    jpb::Kiln::getInstance().selectFromStack(packManager);
     origin(packManager, experiments);
-    jpb::JavaPackBridge::getInstance().clearTextures();
+    jpb::Kiln::getInstance().clearTextures();
 }
 
 // Bedrock draws piston arms as block entities. Pistons drawn with Java models show the extended base and arm
@@ -1290,7 +1318,7 @@ LL_TYPE_INSTANCE_HOOK(
     BaseActorRenderContext& renderContext,
     BlockActorRenderData&   data
 ) {
-    auto& mod = jpb::JavaPackBridge::getInstance();
+    auto& mod = jpb::Kiln::getInstance();
     if (mod.config().enabled) {
         Block const& block = data.block;
         if (jpb::blockInfo(block).has()) {
@@ -1318,7 +1346,7 @@ LL_TYPE_INSTANCE_HOOK(
     int             note
 ) {
     origin(region, pos, instrument, note);
-    auto& mod = jpb::JavaPackBridge::getInstance();
+    auto& mod = jpb::Kiln::getInstance();
     if (!mod.config().enabled) return;
     {
         BlockSource* live = &region;
@@ -1343,7 +1371,7 @@ LL_TYPE_INSTANCE_HOOK(
     BlockSource* region
 ) {
     origin(region);
-    if (!region || !jpb::JavaPackBridge::getInstance().config().enabled) return;
+    if (!region || !jpb::Kiln::getInstance().config().enabled) return;
     auto ci = ll::service::getClientInstance();
     auto* live = ci ? ci->getRegion() : nullptr;
     if (!live) return;
@@ -1523,7 +1551,7 @@ LL_TYPE_STATIC_HOOK(
     ResourcePackManager& packManager,
     Experiments const&   experiments
 ) {
-    jpb::JavaPackBridge::getInstance().selectFromStack(packManager);
+    jpb::Kiln::getInstance().selectFromStack(packManager);
     {
         // BlockGraphics are recreated on reload. Keeping pointers to old ones would make the restore at shutdown write to
         // freed objects and crash. The BlockType records are kept and checked for liveness before restoring
@@ -1533,7 +1561,7 @@ LL_TYPE_STATIC_HOOK(
         jpb::gItemCopies.clear();
     }
     origin(packManager, experiments);
-    jpb::JavaPackBridge::getInstance().clearTextures(); // the atlas was rebuilt, so drop remembered positions
+    jpb::Kiln::getInstance().clearTextures(); // the atlas was rebuilt, so drop remembered positions
 }
 
 // Full opaque blocks (double slabs etc.) are sent to Bedrock's fast path when chunks are built and never reach
@@ -1555,7 +1583,7 @@ LL_TYPE_STATIC_HOOK(
         return jpb::itemGraphics(g);
     }
     auto const info = jpb::blockInfo(block);
-    bool        want = jpb::JavaPackBridge::getInstance().config().enabled && info.has();
+    bool        want = jpb::Kiln::getInstance().config().enabled && info.has();
     std::lock_guard shapeLock(jpb::gShapeMutex);
     // Models with translucent faces (RT glowing torches etc.) draw the whole block in a layer that supports blending
     {
@@ -1606,7 +1634,7 @@ LL_TYPE_STATIC_HOOK(
     if (mg->mBlockShape == BlockShape::Block) {
         jpb::gShapeChanged.emplace_back(mg, BlockShape::Block);
         mg->mBlockShape = jpb::kOwnShape;
-        jpb::JavaPackBridge::getInstance().logOnce(
+        jpb::Kiln::getInstance().logOnce(
             "shape:" + block.getTypeName(),
             block.getTypeName() + " removed from the fast render path"
         );
@@ -1661,11 +1689,12 @@ std::string stemOf(std::string const& name) {
 }
 
 // Delete only folders this mod created (they contain the marker file), then copy src
-bool replaceOwnFolder(fs::path const& src, fs::path const& dst, std::string& error) {
+bool replaceOwnFolder(fs::path const& srcIn, fs::path const& dstIn, std::string& error) {
+    auto const      src = longPath(srcIn), dst = longPath(dstIn);
     std::error_code ec;
     if (fs::exists(dst, ec)) {
         if (!fs::exists(dst / "jpb_generated.txt", ec)) {
-            error = "The destination contains something other than JavaPackBridge output: " + pathUtf8(dst);
+            error = "The destination contains something other than Kiln output: " + pathUtf8(dstIn);
             return false;
         }
         fs::remove_all(dst, ec);
@@ -1694,7 +1723,7 @@ PackIdVersion const* identityOf(ResourcePack const* rp) {
 
 } // namespace
 
-std::vector<std::string> JavaPackBridge::listPacks() const {
+std::vector<std::string> Kiln::listPacks() const {
     std::vector<std::string> out;
     std::error_code          ec;
     for (auto& e : fs::directory_iterator(packsDir(), ec)) {
@@ -1707,7 +1736,7 @@ std::vector<std::string> JavaPackBridge::listPacks() const {
     return out;
 }
 
-fs::path JavaPackBridge::findJavaJar() const {
+fs::path Kiln::findJavaJar() const {
     if (mConfig.javaJar == "-") return {};
     if (!mConfig.javaJar.empty()) return fs::u8path(mConfig.javaJar);
     // If Java Edition is installed, read vanilla models from its client jar (newest 1.x preferred)
@@ -1733,13 +1762,13 @@ fs::path JavaPackBridge::findJavaJar() const {
     return found.front().second;
 }
 
-fs::path JavaPackBridge::devPacksDir() const {
+fs::path Kiln::devPacksDir() const {
     if (!mConfig.developmentPacks.empty()) return fs::u8path(mConfig.developmentPacks);
     return envPath(L"APPDATA") / "Minecraft Bedrock" / "Users" / "Shared" / "games" / "com.mojang"
          / "development_resource_packs";
 }
 
-void JavaPackBridge::prepareTextureMap() {
+void Kiln::prepareTextureMap() {
     auto            jar = findJavaJar();
     auto bedrock = fs::current_path() / "data" / "resource_packs";
     auto stamp = textureMapInputStamp(jar, bedrock);
@@ -1755,10 +1784,11 @@ void JavaPackBridge::prepareTextureMap() {
     if (!mTextureMap.empty()) saveTextureMap(file, stamp, mTextureMap);
 }
 
-JavaPackBridge::Prepared JavaPackBridge::prepare(std::string const& name) {
+Kiln::Prepared Kiln::prepare(std::string const& name) {
     Prepared p;
     p.name         = name;
     auto src       = packsDir() / fs::u8path(name);
+    // Seeded with the mod's former name, so pack UUIDs (and the stacks that saved them) stay the same.
     auto hash      = sha1Hex(std::string("JavaPackBridge:") + name);
     p.uuid         = uuidFromHex(hash, 0);
     auto cache     = getSelf().getDataDir() / "cache" / p.uuid.substr(0, 18);
@@ -1843,7 +1873,7 @@ JavaPackBridge::Prepared JavaPackBridge::prepare(std::string const& name) {
     return p;
 }
 
-void JavaPackBridge::clearModels() {
+void Kiln::clearModels() {
     std::shared_ptr<ModelSet const> previous;
     {
         std::lock_guard lock(mModelsMutex);
@@ -1854,7 +1884,7 @@ void JavaPackBridge::clearModels() {
     getSelf().getLogger().info("The Java pack was removed; returning to Bedrock rendering");
 }
 
-void JavaPackBridge::selectFromStack(ResourcePackManager const& mgr) {
+void Kiln::selectFromStack(ResourcePackManager const& mgr) {
     auto prepared = packs();
     if (prepared.empty()) { clearModels(); return; }
     struct Layer {
@@ -1963,7 +1993,7 @@ void JavaPackBridge::selectFromStack(ResourcePackManager const& mgr) {
     }
 }
 
-bool JavaPackBridge::enable() {
+bool Kiln::enable() {
     auto dir = getSelf().getDataDir();
     std::filesystem::create_directories(dir);
     std::filesystem::create_directories(packsDir());
@@ -1993,7 +2023,7 @@ bool JavaPackBridge::enable() {
     std::error_code ec;
     for (auto& e : fs::directory_iterator(dev, ec)) {
         auto n = pathUtf8(e.path().filename());
-        if ((n == "JavaPackBridge" || n.starts_with(kPackPrefix)) && !folders.count(n)
+        if ((n == "JavaPackBridge" || n.starts_with(kPackPrefix) || n.starts_with(kOldPackPrefix)) && !folders.count(n)
             && fs::exists(e.path() / "jpb_generated.txt", ec)) {
             fs::remove_all(e.path(), ec);
             getSelf().getLogger().info("Removed an unused resource pack: {}", n);
@@ -2041,7 +2071,7 @@ bool JavaPackBridge::enable() {
     return true;
 }
 
-bool JavaPackBridge::disable() {
+bool Kiln::disable() {
     uninstallPackPanel();
     uninstallPackSwitch();
     JpbTessellateInWorldHook::unhook();
@@ -2092,4 +2122,4 @@ bool JavaPackBridge::disable() {
 
 } // namespace jpb
 
-LL_REGISTER_MOD(jpb::JavaPackBridge, jpb::JavaPackBridge::getInstance());
+LL_REGISTER_MOD(jpb::Kiln, jpb::Kiln::getInstance());

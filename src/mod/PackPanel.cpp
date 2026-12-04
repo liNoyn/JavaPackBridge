@@ -270,7 +270,7 @@ void draw(MinecraftUIRenderContext& ctx, float w, float h) {
                 text(cx + 10, ry + 12, 18, row.java ? "J" : "B", .8f);
             }
             text(cx + 33, ry + 6, col - 39, shortText(row.name, (size_t)std::max(12.f, col / 6)), .78f);
-            text(cx + 33, ry + 18, col - 39, row.java ? tr("Java pack (JavaPackBridge)", "Java パック（JavaPackBridge）") : tr("Bedrock pack", "統合版パック"), .65f,
+            text(cx + 33, ry + 18, col - 39, row.java ? tr("Java pack (Kiln)", "Java パック（Kiln）") : tr("Bedrock pack", "統合版パック"), .65f,
                  {.6f, .66f, .65f, 1.f});
             gHits.push_back({cx, ry, col, 32, which == 0 ? SelectAvailable : SelectEnabled, i});
         }

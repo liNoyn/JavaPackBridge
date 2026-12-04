@@ -1,6 +1,6 @@
 #pragma once
 
-// Java resource pack -> JavaPackBridge data (models.json and a Bedrock resource pack).
+// Java resource pack -> Kiln data (models.json and a Bedrock resource pack).
 // The conversion runs inside the mod, so dropping a zip into place is enough.
 
 #include <filesystem>
@@ -14,6 +14,17 @@ namespace jpb {
 inline std::string pathUtf8(std::filesystem::path const& path) {
     auto text = path.generic_u8string();
     return {text.begin(), text.end()};
+}
+
+// Adds the \\?\ prefix to an absolute path so file operations are not limited to MAX_PATH (260 characters).
+// Packs with deep folders fail to copy into long game folders without it.
+inline std::filesystem::path longPath(std::filesystem::path const& path) {
+    auto const text = path.native();
+    if (!path.is_absolute() || text.starts_with(L"\\\\")) return path;
+    auto normal = path.lexically_normal().native();
+    for (auto& c : normal)
+        if (c == L'/') c = L'\\';
+    return std::filesystem::path(L"\\\\?\\" + normal);
 }
 
 // Texture-only overrides: Bedrock texture path (no extension, "textures/blocks/stone") -> Java texture candidates

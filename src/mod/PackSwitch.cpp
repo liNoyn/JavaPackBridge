@@ -59,6 +59,20 @@ int                   gSkinPass = 0; // 1..2 while skin refresh passes are due
 
 ll::io::Logger& logger() { return ll::mod::NativeMod::current()->getLogger(); }
 
+// The game's log is written lazily and is lost when the game is killed. Each step of a switch is
+// also appended to data/packswitch.log and flushed at once; the file starts over past 256 KiB.
+void trace(std::string const& text) {
+    static std::mutex m;
+    std::lock_guard   lock(m);
+    auto const        now  = std::chrono::system_clock::now();
+    auto const        ms   = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 100000000;
+    auto const        file = ll::mod::NativeMod::current()->getDataDir() / "packswitch.log";
+    std::error_code   ec;
+    auto const        size = std::filesystem::file_size(file, ec);
+    auto const        mode = !ec && size > 256 * 1024 ? std::ios::trunc : std::ios::app;
+    if (std::ofstream out(file, std::ios::binary | mode); out) out << ms << " " << text << std::endl;
+}
+
 void setStatus(std::string text) {
     std::lock_guard lock(gMutex);
     gStatus = std::move(text);
@@ -138,13 +152,17 @@ LL_TYPE_INSTANCE_HOOK(
     std::shared_ptr<std::unordered_map<ResourceLocation, cg::TextureSetImageContainer>> outSources
 ) {
     bool terrain = false;
+    std::string name;
     try {
-        terrain = group && root["texture_name"].asString("") == "atlas.terrain";
+        name    = root["texture_name"].asString("");
+        terrain = group && name == "atlas.terrain";
     } catch (...) {}
+    if (gStage.load() != 0) trace("createAtlas " + name + " stage=" + std::to_string(gStage.load()));
     if (!terrain || gStage.load(std::memory_order_acquire) != 1)
         return origin(root, std::move(status), finished, std::move(group), mip, packs, std::move(outFinal), std::move(outSources));
     std::function<void()> const done = [finished] {
         if (finished) finished();
+        trace("terrain atlas finished");
         int expected = 1;
         gStage.compare_exchange_strong(expected, 2, std::memory_order_acq_rel);
     };
@@ -155,9 +173,11 @@ LL_TYPE_INSTANCE_HOOK(JpbEndFrameHook, ll::memory::HookPriority::Normal, Minecra
     origin();
     int const stage = gStage.load(std::memory_order_acquire);
     gWaited         = stage == 0 ? 0 : gWaited + 1;
+    if (stage != 0 && gWaited % 60 == 0) trace("waiting: stage=" + std::to_string(stage) + " frames=" + std::to_string(gWaited));
     if (stage == 1 && gWaited > 60 * 30) {
         gStage.store(0, std::memory_order_release);
         logger().warn("Resource reload: the terrain atlas was not rebuilt; giving up");
+        trace("timeout waiting for the terrain atlas");
         setStatus("reload-timeout");
     }
     if (stage == 2 && gWaited > 3) { // a few frames after the atlas, as the textures settle
@@ -165,11 +185,14 @@ LL_TYPE_INSTANCE_HOOK(JpbEndFrameHook, ll::memory::HookPriority::Normal, Minecra
         try {
             auto  client = ll::service::getClientInstance();
             auto* level  = client ? client->getLevel() : nullptr;
+            trace(std::string("stage 2: reloading block textures, level=") + (level ? "yes" : "no"));
             if (level) {
                 // With a world open the game does not look block textures up again by itself.
                 auto const& experiments = static_cast<Experiments const&>(*level->getLevelData().mExperiments);
                 BlockGraphics::reloadBlockTextures(getResourcePackManager(), experiments);
+                trace("block textures reloaded");
                 if (auto* renderer = client->getLevelRenderer()) renderer->rebuildAllRenderChunkGeometry();
+                trace("chunks marked for rebuild");
                 gSkinStart = std::chrono::steady_clock::now();
                 gSkinPass  = 1;
             }
@@ -196,7 +219,9 @@ LL_TYPE_INSTANCE_HOOK(JpbEndFrameHook, ll::memory::HookPriority::Normal, Minecra
         gWaited = 0;
         // The listener notification (onActiveResourcePacksChanged) does nothing with a world open;
         // this is the routine behind it.
+        trace("calling _onActiveResourcePacksChanged");
         _onActiveResourcePacksChanged(getResourcePackManager(), true);
+        trace("_onActiveResourcePacksChanged returned");
     } catch (std::exception const& e) {
         gStage.store(0, std::memory_order_release);
         logger().error("Resource reload failed to start: {}", e.what());
@@ -286,6 +311,7 @@ std::string applyGlobalPacks(std::vector<GlobalPack> const& active) {
     if (!stack) return "stack";
     bool const set = mgr.setStack(std::move(stack), ResourcePackStackType::Global);
     logger().info("Pack switch: setStack returned {} ({} pack(s))", set, active.size());
+    trace("apply: setStack=" + std::to_string(set) + " packs=" + std::to_string(active.size()));
     try { // the local server keeps a global stack of its own (a world composes from it)
         auto& server = game.getServerResourcePackManager();
         if (&server != &mgr)
@@ -303,10 +329,13 @@ std::string applyGlobalPacks(std::vector<GlobalPack> const& active) {
             std::addressof(static_cast<ResourcePackLoader&>(mgr).mUnkf914db)
         );
         if (composed && *served && mgr.mGlobalStack.get() && mgr.mLevelStack.get()) {
-            mgr.composeFullStack(*composed, *mgr.mGlobalStack, *mgr.mLevelStack);
+            int const r = mgr.composeFullStack(*composed, *mgr.mGlobalStack, *mgr.mLevelStack);
+            trace("apply: composeFullStack=" + std::to_string(r) + " composed=" + std::to_string(composed->mStack->size())
+                  + " served=" + std::to_string((*served)->mStack->size()));
             if (!composed->mStack->empty()) {
                 std::unique_lock lock(*mgr.mFullStackAccess);
                 (*served)->mStack->swap(*composed->mStack);
+                trace("apply: served stack replaced");
             }
         }
     } catch (std::exception const& e) {
