@@ -90,4 +90,4 @@ Use absolute paths; `xmake run` starts the program in the build output directory
 
 ## License
 
-[MIT](LICENSE)
+Dual-licensed under the [GNU Lesser General Public License v3.0 or later](LICENSE-LGPL-3.0.txt) OR the [GNU General Public License v3.0 or later](LICENSE-GPL-3.0.txt). See [LICENSE](LICENSE).
