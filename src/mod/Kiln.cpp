@@ -263,7 +263,7 @@ struct Config {
 
 // Models read from one Java pack. Rendering threads may still point to them, so they are not discarded on replacement
 // Properties absent from Bedrock states and derived from neighbors (as written in the state table)
-enum class Dynamic : int { None = 0, Connection, Redstone, Piston, NoteBlock, Power, Leaves, Jukebox, Door };
+enum class Dynamic : int { None = 0, Connection, Redstone, Piston, NoteBlock, Power, Leaves, Jukebox, Door, Snowy, VineUp, Locked };
 
 struct ModelSet {
     std::string                                                                  pack;
@@ -287,7 +287,7 @@ struct ModelSet {
 // One Bedrock resource pack is created per Java pack (toggle them in the game's resource pack list)
 constexpr char const* kPackPrefix       = "Kiln_";
 constexpr char const* kOldPackPrefix    = "JavaPackBridge_"; // folders made before the rename (removed at startup)
-constexpr int         kConverterVersion = 47; // Bump when the conversion changes (rebuilds the cache)
+constexpr int         kConverterVersion = 48; // Bump when the conversion changes (rebuilds the cache)
 
 // ------------------------------------------------------------------ state
 
@@ -615,6 +615,9 @@ bool Kiln::loadModels(std::vector<ModelInput> const& files, NativeBlockLayers co
             if (state.find("jpb_power=") != std::string::npos) return Dynamic::Power;
             if (state.find("jpb_distance=") != std::string::npos) return Dynamic::Leaves;
             if (state.find("jpb_has_record=") != std::string::npos) return Dynamic::Jukebox;
+            if (state.find("jpb_snowy=") != std::string::npos) return Dynamic::Snowy;
+            if (state.find("jpb_up=") != std::string::npos) return Dynamic::VineUp;
+            if (state.find("jpb_locked=") != std::string::npos) return Dynamic::Locked;
             return Dynamic::None;
         };
         // Bedrock keeps a door's hinge on the upper half and its facing and open state on the lower half
@@ -1132,6 +1135,29 @@ Variant const* resolve(BlockInfo const& info, Block const& block, BlockPos const
         }
     } else if (info.dynamic == Dynamic::Leaves) {
         pairs.emplace_back("jpb_distance", std::to_string(leavesDistance(*region, pos)));
+    } else if (info.dynamic == Dynamic::Snowy) {
+        auto const& above = at(1).getTypeName();
+        bool snowy = above == "minecraft:snow_layer" || above == "minecraft:snow" || above == "minecraft:powder_snow";
+        pairs.emplace_back("jpb_snowy", snowy ? "true" : "false");
+    } else if (info.dynamic == Dynamic::VineUp) {
+        pairs.emplace_back("jpb_up", isSolidFull(at(1)) ? "true" : "false");
+    } else if (info.dynamic == Dynamic::Locked) {
+        // Locked when a powered repeater or comparator at either side outputs into this repeater
+        std::string facing;
+        for (auto const& [k, v] : *info.base)
+            if (k == "minecraft:cardinal_direction") facing = v;
+        bool alongZ = facing == "north" || facing == "south";
+        bool locked = false;
+        for (int d : alongZ ? std::array{4, 5} : std::array{2, 3}) {
+            auto const& side = at(d);
+            auto const& type = side.getTypeName();
+            if (type != "minecraft:powered_repeater" && type != "minecraft:powered_comparator") continue;
+            auto state = bedrockStateKey(side.mSerializationId.get());
+            if (state.find(std::string("minecraft:cardinal_direction=") + names[d]) == std::string::npos) continue;
+            if (type == "minecraft:powered_comparator" && state.find("output_lit_bit=1") == std::string::npos) continue;
+            locked = true;
+        }
+        pairs.emplace_back("jpb_locked", locked ? "true" : "false");
     } else if (info.dynamic == Dynamic::Jukebox) {
         pairs.emplace_back("jpb_has_record", jukeboxHasRecord(pos) ? "true" : "false");
     } else if (info.dynamic == Dynamic::NoteBlock) {

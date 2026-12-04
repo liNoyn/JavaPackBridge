@@ -2440,7 +2440,15 @@ ConvertResult convertPack(ConvertOptions const& opt) {
         auto [bname, bprops] = parseState(bkey);
         if (jname == "minecraft:lever")
             if (auto it = bprops.find("open_bit"); it != bprops.end()) baseProps["powered"] = it->second == "1" ? "true" : "false";
-        if (jname == "minecraft:comparator") baseProps["powered"] = bname == "minecraft:powered_comparator" ? "true" : "false";
+        // A comparator is powered in Java while its output is on; Bedrock marks that with output_lit_bit
+        if (jname == "minecraft:comparator") {
+            auto lit = bprops.find("output_lit_bit");
+            baseProps["powered"] = lit != bprops.end() ? (lit->second == "1" ? "true" : "false")
+                                                       : (bname == "minecraft:powered_comparator" ? "true" : "false");
+        }
+        // Live sea pickles are the waterlogged ones (Bedrock dead_bit=0)
+        if (jname == "minecraft:sea_pickle")
+            if (auto it = bprops.find("dead_bit"); it != bprops.end()) baseProps["waterlogged"] = it->second == "0" ? "true" : "false";
         // combinations of (virtual state, Java properties)
         std::vector<std::pair<std::map<std::string, std::string>, std::map<std::string, std::string>>> combos{
             {{}, baseProps}
@@ -2462,6 +2470,11 @@ ConvertResult convertPack(ConvertOptions const& opt) {
             extraProps.push_back({"distance", {"1", "2", "3", "4", "5", "6", "7"}});
         // Jukebox: whether a disc is inside (a block entity value in Bedrock)
         if (jname == "minecraft:jukebox" && mentions("has_record")) extraProps.push_back({"has_record", {"false", "true"}});
+        // Snow on top, a vine hanging from a block, a repeater locked from the side (all read from neighbours)
+        if ((jname == "minecraft:grass_block" || jname == "minecraft:mycelium" || jname == "minecraft:podzol") && mentions("snowy"))
+            extraProps.push_back({"snowy", {"false", "true"}});
+        if (jname == "minecraft:vine" && mentions("up")) extraProps.push_back({"up", {"false", "true"}});
+        if (jname == "minecraft:repeater" && mentions("locked")) extraProps.push_back({"locked", {"false", "true"}});
         if (!extraProps.empty()) {
             for (auto& [prop, values] : extraProps) {
                 decltype(combos) next;

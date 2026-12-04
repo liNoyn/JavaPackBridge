@@ -17,7 +17,7 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 - Texture-only packs: changed textures are placed at the matching Bedrock texture paths
 - Stacking several packs, including overlays, `filter.block` and nested ZIPs
 - [Respackopts](https://modrinth.com/mod/respackopts) conditional files, configured with a JSON file
-- Block states that Bedrock does not have, derived while drawing: connections, redstone, pistons, note blocks, sculk sensors, target blocks, leaves `distance`, jukebox `has_record`, and door values that Bedrock stores on only one half
+- Block states that Bedrock does not have, derived while drawing: connections, redstone, pistons, note blocks, sculk sensors, target blocks, leaves `distance`, jukebox `has_record`, grass, mycelium and podzol `snowy`, vine `up`, repeater `locked`, and door values that Bedrock stores on only one half. Comparators use Bedrock's output flag for `powered`, and live sea pickles are `waterlogged`
 - Block items (inventory, held, dropped) keep their 3D Bedrock shape
 
 ## Requirements
