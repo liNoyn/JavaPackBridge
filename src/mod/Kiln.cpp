@@ -259,7 +259,7 @@ struct Config {
 };
 
 // Models read from one Java pack. Rendering threads may still point to them, so they are not discarded on replacement
-// Properties absent from Bedrock states and derived from neighbors (as written in the ViaBedrock mapping)
+// Properties absent from Bedrock states and derived from neighbors (as written in the state table)
 enum class Dynamic : int { None = 0, Connection, Redstone, Piston, NoteBlock, Power };
 
 struct ModelSet {
@@ -654,7 +654,7 @@ bool Kiln::load() {
         fs::remove(self / "packs", ec);
         copyOver(old / "packs", self / "packs");
     }
-    for (char const* file : {"config.json", "blockstate_mappings.json"}) copyOver(old / "data" / file, self / "data" / file);
+    copyOver(old / "data" / "config.json", self / "data" / "config.json");
     return true;
 }
 
@@ -1795,14 +1795,15 @@ Kiln::Prepared Kiln::prepare(std::string const& name) {
     p.models       = cache / "models.json";
     p.resourcePack = cache / "resource_pack";
     auto jar       = findJavaJar();
-    auto state     = getSelf().getDataDir() / "blockstate_mappings.json";
+    // Bedrock -> Java block state table generated from Chunker (MIT), shipped next to the DLL
+    auto state     = getSelf().getModDir() / "state_map.json";
     std::error_code ec;
     if (!fs::exists(src, ec)) {
         p.error = "Pack not found: " + pathUtf8(src);
         return p;
     }
     if (!fs::exists(state, ec)) {
-        p.error = "Block state map not found: " + pathUtf8(state);
+        p.error = "Block state table not found (reinstall the mod): " + pathUtf8(state);
         return p;
     }
     // Respackopts settings ("<pack name>.options.json" in the packs folder; created from the pack defaults during conversion)

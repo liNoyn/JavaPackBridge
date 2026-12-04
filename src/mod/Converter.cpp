@@ -2146,7 +2146,7 @@ ConvertResult convertPack(ConvertOptions const& opt) {
         auto [jname, baseProps] = parseState(jv.get<std::string>());
         auto bit                = blocks.find(jname);
         if (bit == blocks.end()) continue;
-        // Fix places where the ViaBedrock state map disagrees with this Bedrock version
+        // Read these from the Bedrock state itself (older state tables got them wrong; kept as a safeguard)
         auto [bname, bprops] = parseState(bkey);
         if (jname == "minecraft:lever")
             if (auto it = bprops.find("open_bit"); it != bprops.end()) baseProps["powered"] = it->second == "1" ? "true" : "false";

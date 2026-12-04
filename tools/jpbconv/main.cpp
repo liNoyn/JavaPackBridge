@@ -11,7 +11,7 @@ namespace fs = std::filesystem;
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 6) {
-        std::puts("jpbconv <pack> <out> <jar or -> <bedrock resource_packs> <blockstate_mappings.json> [lower packs, bottom to top]");
+        std::puts("jpbconv <pack> <out> <jar or -> <bedrock resource_packs> <state_map.json> [lower packs, bottom to top]");
         return 2;
     }
     fs::path pack = argv[1], out = argv[2], jar = argv[3], bedrock = argv[4], states = argv[5];

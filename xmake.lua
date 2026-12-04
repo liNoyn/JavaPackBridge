@@ -49,6 +49,13 @@ target("Kiln")
     add_headerfiles("src/**.h")
     add_files("src/**.cpp")
     add_includedirs("src")
+    -- Ship the Bedrock -> Java block state table (generated from Chunker, MIT) and its notice with the mod.
+    after_build(function (target)
+        local out = path.join(os.projectdir(), "bin", target:name())
+        os.mkdir(out)
+        os.cp(path.join(os.projectdir(), "data", "state_map.json"), out)
+        os.cp(path.join(os.projectdir(), "data", "NOTICE.md"), path.join(out, "state_map.NOTICE.md"))
+    end)
 
 -- Command that only converts (converts a Java pack without launching the game). Build with: xmake build jpbconv
 target("jpbconv")

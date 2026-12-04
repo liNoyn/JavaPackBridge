@@ -24,19 +24,17 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 - Windows, Minecraft Bedrock 1.26.60
 - LeviLamina client 26.60.x (built against 26.60.0)
 - A Java Edition client jar adds vanilla models and image-based texture matching. It is found automatically in `%APPDATA%\.minecraft\versions` or in the Prism Launcher libraries. With no jar, matching uses existing Bedrock block and item names and known aliases. Set `"javaJar": "-"` in `config.json` to skip discovery.
-- `blockstate_mappings.json` from [ViaBedrock](https://github.com/RaphiMC/ViaBedrock) (see below). It is **not** included in this repository.
 
 ## Install
 
 1. Build the mod (see [Build](#build)) and copy `bin/Kiln` into your game's `mods` folder.
-2. Download [`blockstate_mappings.json`](https://github.com/RaphiMC/ViaBedrock/blob/main/src/main/resources/assets/viabedrock/data/custom/blockstate_mappings.json) from ViaBedrock and place it at `mods/Kiln/data/blockstate_mappings.json`. ViaBedrock is licensed under the GPL; this project only reads the file as input.
-3. Put Java resource packs into `mods/Kiln/packs/`.
-4. Start the game. The first launch takes longer because textures are matched and packs are converted.
-5. On the home screen, open **Settings → Global Resources** and activate the packs whose names start with `Java:`.
+2. Put Java resource packs into `mods/Kiln/packs/`.
+3. Start the game. The first launch takes longer because textures are matched and packs are converted.
+4. On the home screen, open **Settings → Global Resources** and activate the packs whose names start with `Java:`.
 
 ### Upgrading from JavaPackBridge
 
-Remove the old `mods/JavaPackBridge` folder (or disable that mod) before starting Kiln; Kiln stays off while the old mod is enabled. On its first start Kiln copies the old `packs` folder, `config.json` and `blockstate_mappings.json` when its own are missing. Converted packs keep their UUIDs, so packs you had active stay active.
+Remove the old `mods/JavaPackBridge` folder (or disable that mod) before starting Kiln; Kiln stays off while the old mod is enabled. On its first start Kiln copies the old `packs` folder and `config.json` when its own are missing. The ViaBedrock `blockstate_mappings.json` is no longer needed; you can delete it. Converted packs keep their UUIDs, so packs you had active stay active.
 
 ### Switching packs inside a world
 
@@ -87,7 +85,7 @@ xmake run jpbtests <new scratch directory>
 
 ```bash
 xmake build jpbconv
-xmake run jpbconv <pack> <out> <Java client jar> <Bedrock data/resource_packs> <blockstate_mappings.json> [lower packs, bottom to top]
+xmake run jpbconv <pack> <out> <Java client jar> <Bedrock data/resource_packs> <state_map.json> [lower packs, bottom to top]
 ```
 
 Pass `-` in the Java jar position to convert a self-contained pack using the
@@ -99,6 +97,7 @@ Use absolute paths; `xmake run` starts the program in the build output directory
 
 - This project is not affiliated with or endorsed by Mojang or Microsoft.
 - No game assets or resource packs are included. Respect the license of every resource pack you convert; do not redistribute converted output without the author's permission.
+- The Bedrock to Java block state table (`data/state_map.json`, shipped with the mod) is generated from the block mappings of [Chunker](https://github.com/HiveGamesOSS/Chunker) by Hive Games (MIT). See [`data/NOTICE.md`](data/NOTICE.md) and `tools/statemap/` to regenerate it.
 - The in-world pack switching follows the approach of [Tessera](https://github.com/AFAlimru/Tessera) by AFAlimru (LGPL-3.0): replacing the full stack the loader serves, running the game's own reload routine, waiting for the terrain atlas, and refreshing player skins afterwards.
 - Dependencies fetched at build time: LeviLamina, [miniz](https://github.com/richgel999/miniz) and [stb](https://github.com/nothings/stb), each under its own license.
 
