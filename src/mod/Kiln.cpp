@@ -70,6 +70,7 @@
 #include "mod/JavaModelRandom.h"
 #include "mod/ModelSurface.h"
 #include "mod/Ctm.h"
+#include "mod/ItemRules.h"
 #include "mod/PackPanel.h"
 #include "mod/PackSwitch.h"
 #include "ll/api/service/GamingStatus.h"
@@ -86,6 +87,11 @@
 #include "mc/client/renderer/texture/TextureUVCoordinateSet.h"
 #include "mc/deps/nbt/CompoundTag.h"
 #include "mc/world/Flip.h"
+#include "mc/world/item/Item.h"
+#include "mc/world/item/ItemStackBase.h"
+#include "mc/world/item/ResolvedItemIconInfo.h"
+#include "mc/world/item/enchanting/EnchantmentInstance.h"
+#include "mc/world/item/enchanting/ItemEnchants.h"
 #include "mc/world/level/BlockPos.h"
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/block/Block.h"
@@ -282,12 +288,18 @@ struct ModelSet {
     std::vector<CtmRule>                                         ctm;
     std::unordered_map<std::string, std::vector<uint32_t>>       ctmByBlock; // Bedrock block -> rule indices
     std::unordered_map<std::string, std::vector<uint32_t>>       ctmByTile;  // face texture key -> rule indices
+    // Item icon rules (CIT and 1.21.4 item definitions): item name -> ordered cases
+    struct ItemRules {
+        std::vector<items::Case> cases;
+        bool                     enchants = false, name = false;
+    };
+    std::unordered_map<std::string, ItemRules> items;
 };
 
 // One Bedrock resource pack is created per Java pack (toggle them in the game's resource pack list)
 constexpr char const* kPackPrefix       = "Kiln_";
 constexpr char const* kOldPackPrefix    = "JavaPackBridge_"; // folders made before the rename (removed at startup)
-constexpr int         kConverterVersion = 48; // Bump when the conversion changes (rebuilds the cache)
+constexpr int         kConverterVersion = 49; // Bump when the conversion changes (rebuilds the cache)
 
 // ------------------------------------------------------------------ state
 
@@ -464,6 +476,27 @@ bool Kiln::loadModels(std::vector<ModelInput> const& files, NativeBlockLayers co
     }
     if (!set->pack.empty()) set->pack += " + ";
     set->pack += packName;
+    // Item icon rules: an upper pack replaces the rules of the items it covers
+    if (auto it = root.find("items"); it != root.end() && it->is_object()) {
+        for (auto const& [item, list] : it->items()) {
+            if (!list.is_array()) continue;
+            ModelSet::ItemRules rules;
+            for (auto const& c : list) {
+                if (!c.is_object()) continue;
+                items::Case itemCase;
+                itemCase.icon = c.value("icon", std::string{});
+                if (c.contains("when") && c["when"].is_array())
+                    for (auto const& p : c["when"]) {
+                        auto pred = items::predFromJson(p);
+                        rules.enchants |= pred.kind == items::Kind::Enchant || pred.kind == items::Kind::Enchanted;
+                        rules.name |= pred.kind == items::Kind::Name || pred.kind == items::Kind::Named;
+                        itemCase.when.push_back(std::move(pred));
+                    }
+                rules.cases.push_back(std::move(itemCase));
+            }
+            set->items.insert_or_assign(item, std::move(rules));
+        }
+    }
     // Upper packs come later; their connected texture rules go first
     if (auto it = root.find("ctm"); it != root.end() && it->is_array()) {
         std::vector<ModelSet::CtmRule> rules;
@@ -1487,6 +1520,45 @@ LL_TYPE_INSTANCE_HOOK(
 }
 
 // debugging: record the vertex data Bedrock emits (position, texture coordinates, color)
+// Item icons chosen per stack (damage, count, name, enchantments, inventory or hand)
+LL_TYPE_INSTANCE_HOOK(
+    JpbItemIconHook,
+    ll::memory::HookPriority::Normal,
+    Item,
+    &Item::$getIconInfo,
+    ResolvedItemIconInfo,
+    ItemStackBase const& stack,
+    int                  frame,
+    bool                 inInventoryPane
+) {
+    auto info = origin(stack, frame, inInventoryPane);
+    auto& mod = jpb::Kiln::getInstance();
+    if (!mod.config().enabled) return info;
+    auto set = mod.currentSet();
+    if (!set || set->items.empty()) return info;
+    auto found = set->items.find(mFullName->getString());
+    if (found == set->items.end()) return info;
+    auto const& rules = found->second;
+    jpb::items::Stack s;
+    s.damage    = stack.getDamageValue();
+    s.maxDamage = getMaxDamage();
+    s.count     = stack.mCount;
+    s.maxCount  = mMaxStackSize;
+    s.gui       = inInventoryPane;
+    if (rules.name) {
+        s.name    = stack.getCustomName();
+        s.hasName = !s.name.empty();
+    }
+    if (rules.enchants && stack.isEnchanted())
+        for (auto const& e : stack.constructItemEnchantsFromUserData().getAllEnchants())
+            s.enchants.emplace_back((int)e.mEnchantType, (int)e.mLevel);
+    auto const* chosen = jpb::items::pick(rules.cases, s);
+    if (!chosen || chosen->icon.empty()) return info;
+    info.mIconName  = chosen->icon;
+    info.mIconFrame = 0;
+    return info;
+}
+
 LL_TYPE_INSTANCE_HOOK(JpbVertexHook, ll::memory::HookPriority::Normal, Tessellator, &Tessellator::vertex, void, float x, float y, float z) {
     auto& trace = jpb::tFaceUv;
     if (trace.tessellator == this && trace.atlas && jpb::tCurrent.block) {
@@ -2300,6 +2372,7 @@ bool Kiln::enable() {
     JpbGuiItemNewHook::hook();
     JpbGuiItemChunkHook::hook();
     JpbHandRenderItemHook::hook();
+    JpbItemIconHook::hook();
     JpbHandRenderCallHook::hook();
     JpbCanTessellateBlockItemHook::hook();
     JpbCircuitEvaluateHook::hook();
@@ -2338,6 +2411,7 @@ bool Kiln::disable() {
     JpbGuiItemNewHook::unhook();
     JpbGuiItemChunkHook::unhook();
     JpbHandRenderItemHook::unhook();
+    JpbItemIconHook::unhook();
     JpbHandRenderCallHook::unhook();
     JpbCanTessellateBlockItemHook::unhook();
     JpbCircuitEvaluateHook::unhook();

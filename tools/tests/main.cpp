@@ -5,6 +5,7 @@
 #include "mod/ModelSurface.h"
 #include "mod/SensorPower.h"
 #include "mod/Ctm.h"
+#include "mod/ItemRules.h"
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -1033,6 +1034,81 @@ int wmain(int argc, wchar_t** argv) {
             for (auto const& note : ctmResult.notes) overlayNote |= note.find("overlay") != std::string::npos;
             check(overlayNote, "unsupported CTM methods are reported");
             std::cout << "PASS: connected textures pick OptiFine tiles and expand compact sets\n";
+        }
+
+        {
+            // Item icon rules: a 1.21.4 definition and an OptiFine CIT rule
+            auto itemPack = root / "item-pack";
+            auto ia = itemPack / "assets/minecraft";
+            auto solidItem = [&](fs::path const& file, int shade) {
+                fs::create_directories(file.parent_path());
+                unsigned char pixels[16 * 16 * 4];
+                for (int i = 0; i < 16 * 16; ++i) {
+                    pixels[i * 4] = (unsigned char)(shade * 40);
+                    pixels[i * 4 + 1] = pixels[i * 4 + 2] = 0;
+                    pixels[i * 4 + 3] = 255;
+                }
+                check(stbi_write_png(file.string().c_str(), 16, 16, 4, pixels, 64) != 0, "write item fixture");
+            };
+            for (auto const* n : {"sword_new", "sword_worn", "sword_broken"}) {
+                write(ia / "models/item" / (std::string(n) + ".json"),
+                    json{{"parent", "builtin/generated"}, {"textures", {{"layer0", std::string("item/") + n}}}}.dump());
+            }
+            solidItem(ia / "textures/item/sword_new.png", 1);
+            solidItem(ia / "textures/item/sword_worn.png", 2);
+            solidItem(ia / "textures/item/sword_broken.png", 3);
+            write(ia / "items/diamond_sword.json", R"({"model":{"type":"minecraft:condition","property":"minecraft:broken",
+                "on_true":{"type":"minecraft:model","model":"item/sword_broken"},
+                "on_false":{"type":"minecraft:range_dispatch","property":"minecraft:damage",
+                    "entries":[{"threshold":0.5,"model":{"type":"minecraft:model","model":"item/sword_worn"}}],
+                    "fallback":{"type":"minecraft:model","model":"item/sword_new"}}}})");
+            solidItem(ia / "optifine/cit/excalibur/excalibur.png", 4);
+            write(ia / "optifine/cit/excalibur/excalibur.properties",
+                "type=item\nitems=diamond_sword\nnbt.display.Name=ipattern:*excalibur*\nenchantmentIDs=minecraft:sharpness\n");
+            write(root / "item-states.json", "{}");
+            auto itemOptions = options;
+            itemOptions.pack = itemPack;
+            itemOptions.lowerPacks.clear();
+            itemOptions.stateMap = root / "item-states.json";
+            itemOptions.outPack = root / "item-result/resource_pack";
+            itemOptions.outModels = root / "item-result/models.json";
+            check(jpb::convertPack(itemOptions).ok, "item pack must convert");
+            auto itemModels = read(itemOptions.outModels);
+            check(itemModels.contains("items") && itemModels["items"].contains("minecraft:diamond_sword"), "sword rules written");
+            std::vector<jpb::items::Case> cases;
+            for (auto const& c : itemModels["items"]["minecraft:diamond_sword"]) {
+                jpb::items::Case itemCase;
+                itemCase.icon = c["icon"].get<std::string>();
+                for (auto const& p : c["when"]) itemCase.when.push_back(jpb::items::predFromJson(p));
+                cases.push_back(std::move(itemCase));
+            }
+            check(cases.size() == 4, "CIT + broken + worn + fallback");
+            auto atlas = read(itemOptions.outPack / "textures/item_texture.json");
+            auto shadeOf = [&](jpb::items::Stack const& stack) {
+                auto const* c = jpb::items::pick(cases, stack);
+                check(c && !c->icon.empty(), "a case must match");
+                auto rel = atlas["texture_data"][c->icon]["textures"].get<std::string>();
+                int w, h, ch;
+                auto* px = stbi_load((itemOptions.outPack / (rel + ".png")).string().c_str(), &w, &h, &ch, 4);
+                check(px != nullptr, "read item icon");
+                int r = px[0] / 40;
+                stbi_image_free(px);
+                return r;
+            };
+            jpb::items::Stack stack;
+            stack.maxDamage = 1561;
+            check(shadeOf(stack) == 1, "new sword");
+            stack.damage = 1000;
+            check(shadeOf(stack) == 2, "worn sword");
+            stack.damage = 1560;
+            check(shadeOf(stack) == 3, "broken sword");
+            stack.damage = 0;
+            stack.hasName = true;
+            stack.name = "The EXCALIBUR";
+            check(shadeOf(stack) == 1, "CIT needs the enchantment too");
+            stack.enchants = {{9, 5}};
+            check(shadeOf(stack) == 4, "CIT matches the name pattern and sharpness");
+            std::cout << "PASS: item definitions and CIT rules pick icons per stack\n";
         }
         return 0;
     } catch (std::exception const& ex) {

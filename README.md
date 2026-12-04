@@ -19,6 +19,7 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 - [Respackopts](https://modrinth.com/mod/respackopts) conditional files, configured with a JSON file
 - Block states that Bedrock does not have, derived while drawing: connections, redstone, pistons, note blocks, sculk sensors, target blocks, leaves `distance`, jukebox `has_record`, grass, mycelium and podzol `snowy`, vine `up`, repeater `locked`, and door values that Bedrock stores on only one half. Comparators use Bedrock's output flag for `powered`, and live sea pickles are `waterlogged`
 - Block items (inventory, held, dropped) keep their 3D Bedrock shape
+- Item icons chosen per stack from Java 1.21.4 item definitions (`condition`, `select`, `range_dispatch` on damage, count, custom name, enchantments and display context) and OptiFine CIT (`items`, `damage`, `stackSize`, `enchantmentIDs`, `enchantmentLevels`, `nbt.display.Name`). In testing this applied to held items; inventory and hotbar icons still show the default case.
 
 ## Requirements
 

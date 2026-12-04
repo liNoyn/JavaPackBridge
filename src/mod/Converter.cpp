@@ -1,6 +1,7 @@
 #include "mod/Converter.h"
 #include "mod/Respackopts.h"
 #include "mod/Ctm.h"
+#include "mod/ItemRules.h"
 
 #include <algorithm>
 #include <array>
@@ -8,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <fstream>
 #include <climits>
 #include <functional>
@@ -2290,6 +2292,217 @@ std::vector<CtmSource> readCtmRules(Layered& src, std::vector<std::string>& note
 }
 } // namespace
 
+// ------------------------------------------------------------------ item icon rules (1.21.4 definitions, OptiFine CIT)
+
+namespace {
+struct ItemCase {
+    std::vector<items::Pred> when;
+    std::vector<ItemLayer>   layers; // empty keeps the game's icon
+    std::string              png;    // a CIT image (used instead of layers)
+};
+
+std::string stripMinecraft(std::string s) { return s.starts_with("minecraft:") ? s.substr(10) : s; }
+
+void flattenItem(Converter& conv, ojson const& node, std::vector<items::Pred> const& preds, std::vector<ItemCase>& out, int depth = 0) {
+    if (out.size() >= 256 || depth > 24) return;
+    auto keep = [&] { out.push_back({preds, {}, {}}); };
+    if (!node.is_object() || !node.contains("type") || !node["type"].is_string()) return keep();
+    auto type = stripMinecraft(node["type"].get<std::string>());
+    auto with = [&](items::Pred p) {
+        auto next = preds;
+        next.push_back(std::move(p));
+        return next;
+    };
+    auto fallback = [&](char const* key) {
+        if (node.contains(key)) flattenItem(conv, node[key], preds, out, depth + 1);
+        else keep();
+    };
+    if (type == "model" || type == "composite" || type == "empty") {
+        std::vector<ItemLayer> layers;
+        bool fromPack = false;
+        if (!conv.collectItemLayers(node, layers, fromPack) || layers.empty()) return keep();
+        out.push_back({preds, std::move(layers), {}});
+        return;
+    }
+    auto property = node.contains("property") && node["property"].is_string() ? stripMinecraft(node["property"].get<std::string>()) : "";
+    if (type == "condition") {
+        std::optional<items::Kind> kind;
+        if (property == "damaged") kind = items::Kind::Damaged;
+        else if (property == "broken") kind = items::Kind::Broken;
+        else if (property == "has_component" && node.contains("component") && node["component"].is_string()) {
+            auto component = stripMinecraft(node["component"].get<std::string>());
+            if (component == "enchantments") kind = items::Kind::Enchanted;
+            else if (component == "custom_name") kind = items::Kind::Named;
+        }
+        if (!kind) return fallback("on_false");
+        items::Pred yes{.kind = *kind}, no{.kind = *kind, .negate = true};
+        if (node.contains("on_true")) flattenItem(conv, node["on_true"], with(yes), out, depth + 1);
+        if (node.contains("on_false")) flattenItem(conv, node["on_false"], with(no), out, depth + 1);
+        return;
+    }
+    if (type == "select") {
+        auto cases = node.find("cases");
+        bool name = property == "component" && node.contains("component") && node["component"].is_string()
+                 && stripMinecraft(node["component"].get<std::string>()) == "custom_name";
+        bool context = property == "display_context";
+        if ((name || context) && cases != node.end() && cases->is_array()) {
+            for (auto const& c : *cases) {
+                if (!c.is_object() || !c.contains("model")) continue;
+                std::vector<ojson> whens;
+                if (c.contains("when") && c["when"].is_array()) whens.assign(c["when"].begin(), c["when"].end());
+                else if (c.contains("when")) whens.push_back(c["when"]);
+                if (name) {
+                    for (auto const& w : whens) {
+                        std::string text = w.is_string() ? w.get<std::string>()
+                                         : w.is_object() && w.contains("text") && w["text"].is_string() ? w["text"].get<std::string>() : "";
+                        if (!text.empty()) flattenItem(conv, c["model"], with({.kind = items::Kind::Name, .text = text}), out, depth + 1);
+                    }
+                } else {
+                    bool gui = false, hand = false;
+                    for (auto const& w : whens) {
+                        if (!w.is_string()) continue;
+                        auto v = w.get<std::string>();
+                        gui |= v == "gui";
+                        hand |= v.starts_with("firstperson") || v.starts_with("thirdperson");
+                    }
+                    if (gui) flattenItem(conv, c["model"], with({.kind = items::Kind::Gui}), out, depth + 1);
+                    else if (hand) flattenItem(conv, c["model"], with({.kind = items::Kind::Gui, .negate = true}), out, depth + 1);
+                }
+            }
+        }
+        return fallback("fallback");
+    }
+    if (type == "range_dispatch") {
+        bool normalize = node.value("normalize", true);
+        std::optional<items::Kind> kind;
+        if (property == "damage") kind = normalize ? items::Kind::DamageFraction : items::Kind::Damage;
+        else if (property == "count") kind = normalize ? items::Kind::CountFraction : items::Kind::Count;
+        auto entries = node.find("entries");
+        if (kind && entries != node.end() && entries->is_array()) {
+            double scale = node.value("scale", 1.0);
+            std::vector<std::pair<double, ojson const*>> sorted;
+            for (auto const& e : *entries)
+                if (e.is_object() && e.contains("threshold") && e["threshold"].is_number() && e.contains("model"))
+                    sorted.emplace_back(e["threshold"].get<double>(), &e["model"]);
+            std::stable_sort(sorted.begin(), sorted.end(), [](auto const& a, auto const& b) { return a.first > b.first; });
+            for (auto const& [threshold, model] : sorted) {
+                if (scale == 0) continue;
+                double lo = threshold / scale, hi = std::numeric_limits<double>::infinity();
+                if (scale < 0) std::swap(lo, hi), lo = -std::numeric_limits<double>::infinity(), hi = threshold / scale;
+                flattenItem(conv, *model, with({.kind = *kind, .ranges = {{lo, hi}}}), out, depth + 1);
+            }
+        }
+        return fallback("fallback");
+    }
+    keep(); // special, bundle/selected_item and other runtime-only types
+}
+
+// "1-5 7 10-" style ranges; percentages become fractions
+std::vector<std::pair<double, double>> parseRanges(std::string const& text, bool& percent) {
+    std::vector<std::pair<double, double>> out;
+    percent = text.find('%') != std::string::npos;
+    for (auto token : splitWords(text)) {
+        std::erase(token, '%');
+        double scale = percent ? 0.01 : 1.0;
+        auto dash = token.find('-', 1);
+        try {
+            if (dash == std::string::npos) {
+                double v = std::stod(token) * scale;
+                out.emplace_back(v, v);
+            } else {
+                auto a = token.substr(0, dash), b = token.substr(dash + 1);
+                out.emplace_back(a.empty() ? -std::numeric_limits<double>::infinity() : std::stod(a) * scale,
+                                 b.empty() ? std::numeric_limits<double>::infinity() : std::stod(b) * scale);
+            }
+        } catch (std::exception const&) {
+        }
+    }
+    return out;
+}
+
+struct CitRule {
+    std::vector<std::string> items;
+    ItemCase                 itemCase;
+    int                      weight = 0;
+};
+
+std::vector<CitRule> readCitRules(Layered& src, std::vector<std::string>& notes) {
+    std::vector<CitRule> rules;
+    for (auto const* root : {"assets/minecraft/optifine/cit/", "assets/minecraft/mcpatcher/cit/"}) {
+        for (auto const& file : src.list(root)) {
+            if (!file.ends_with(".properties")) continue;
+            auto text = src.read(file);
+            if (!text) continue;
+            auto props = readProperties(*text);
+            auto get   = [&](char const* key) {
+                auto it = props.find(key);
+                return it == props.end() ? std::string{} : it->second;
+            };
+            auto type = get("type");
+            if (!type.empty() && type != "item") {
+                notes.push_back("Item textures: CIT type " + type + " is not supported: " + file);
+                continue;
+            }
+            auto dir  = file.substr(0, file.rfind('/') + 1);
+            auto base = file.substr(dir.size(), file.size() - dir.size() - std::string(".properties").size());
+            CitRule rule;
+            auto itemList = get("items");
+            if (itemList.empty()) itemList = get("matchItems");
+            for (auto const& item : splitWords(itemList))
+                if (!std::isdigit((unsigned char)item[0])) rule.items.push_back("minecraft:" + stripMinecraft(item));
+            if (rule.items.empty()) continue;
+            if (!get("model").empty()) notes.push_back("Item textures: CIT models are drawn as their texture only: " + file);
+            auto texture = get("texture");
+            if (texture.empty()) texture = get("tile");
+            if (texture.empty()) texture = base;
+            auto paths = ctmTilePaths(texture, dir);
+            auto png   = paths.empty() || paths[0].empty() ? std::nullopt : src.read(paths[0]);
+            if (!png) {
+                notes.push_back("Item textures: CIT texture not found: " + file);
+                continue;
+            }
+            rule.itemCase.png = std::move(*png);
+            bool percent = false;
+            if (auto damage = get("damage"); !damage.empty()) {
+                auto ranges = parseRanges(damage, percent);
+                rule.itemCase.when.push_back({.kind = percent ? items::Kind::DamageFraction : items::Kind::Damage, .ranges = ranges});
+            }
+            if (auto count = get("stackSize"); !count.empty())
+                rule.itemCase.when.push_back({.kind = items::Kind::Count, .ranges = parseRanges(count, percent)});
+            auto ids = get("enchantmentIDs"), levels = get("enchantmentLevels");
+            if (!ids.empty() || !levels.empty()) {
+                items::Pred p{.kind = items::Kind::Enchant};
+                for (auto const& id : splitWords(ids)) {
+                    int bedrock = std::isdigit((unsigned char)id[0]) ? -1 : items::bedrockEnchantment(id);
+                    if (bedrock >= 0) p.ids.push_back(bedrock);
+                }
+                if (!ids.empty() && p.ids.empty()) continue; // only unknown enchantments
+                if (!levels.empty()) p.ranges = parseRanges(levels, percent);
+                rule.itemCase.when.push_back(std::move(p));
+            }
+            if (auto name = get("nbt.display.Name"); !name.empty()) {
+                items::Pred p{.kind = items::Kind::Name};
+                auto take = [&](char const* prefix) {
+                    if (!name.starts_with(prefix)) return false;
+                    name = name.substr(std::strlen(prefix));
+                    return true;
+                };
+                if (take("ipattern:")) p.regex = p.icase = true, p.text = items::globToRegex(name);
+                else if (take("pattern:")) p.regex = true, p.text = items::globToRegex(name);
+                else if (take("iregex:")) p.regex = p.icase = true, p.text = name;
+                else if (take("regex:")) p.regex = true, p.text = name;
+                else p.text = name;
+                rule.itemCase.when.push_back(std::move(p));
+            }
+            rule.weight = std::atoi(get("weight").c_str());
+            rules.push_back(std::move(rule));
+        }
+    }
+    std::stable_sort(rules.begin(), rules.end(), [](auto const& a, auto const& b) { return a.weight > b.weight; });
+    return rules;
+}
+} // namespace
+
 ConvertResult convertPack(ConvertOptions const& opt) {
     ConvertResult r;
     Layered       src;
@@ -2912,6 +3125,66 @@ ConvertResult convertPack(ConvertOptions const& opt) {
         }
     }
 
+    // Item icon rules: CIT first, then the pack's 1.21.4 item definitions
+    ojson itemRules = ojson::object();
+    ojson itemAtlas = ojson::object();
+    {
+        std::vector<std::string> citNotes;
+        auto cit = readCitRules(src, citNotes);
+        for (auto& n : citNotes) conv.note(std::move(n));
+        std::map<std::string, std::vector<ItemCase>> byItem;
+        for (auto& rule : cit)
+            for (auto const& item : rule.items) byItem[item].push_back(rule.itemCase);
+        for (auto const& file : src.list("assets/minecraft/items/")) {
+            if (!file.ends_with(".json") || !src.inPack(file)) continue;
+            auto name = file.substr(std::string("assets/minecraft/items/").size());
+            name.resize(name.size() - 5);
+            if (name.find('/') != std::string::npos) continue;
+            auto text = src.read(file);
+            auto definition = text ? parseJson(*text) : std::nullopt;
+            if (!definition || !definition->is_object() || !definition->contains("model")) continue;
+            std::vector<ItemCase> cases;
+            flattenItem(conv, (*definition)["model"], {}, cases);
+            // One unconditional result is already baked into the item's own texture
+            if (cases.empty() || (cases.size() == 1 && cases[0].when.empty())) continue;
+            auto& list = byItem["minecraft:" + name];
+            list.insert(list.end(), cases.begin(), cases.end());
+        }
+        std::map<std::string, std::string> icons; // image hash -> atlas key
+        for (auto& [item, cases] : byItem) {
+            ojson list = ojson::array();
+            for (auto& c : cases) {
+                std::optional<std::string> png;
+                if (!c.png.empty()) png = c.png;
+                else if (!c.layers.empty()) png = generatedItemIcon(conv, c.layers);
+                std::string key;
+                if (png) {
+                    auto hash = sha1Hex(*png);
+                    auto& slot = icons[hash];
+                    if (slot.empty()) {
+                        slot = "jpb" + opt.keyTag + "_item_" + hash;
+                        auto rel = "textures/jpb/" + opt.keyTag + "/items/" + hash;
+                        writeFile(opt.outPack / fs::u8path(rel + ".png"), *png);
+                        itemAtlas[slot] = {{"textures", rel}};
+                    }
+                    key = slot;
+                }
+                ojson when = ojson::array();
+                for (auto const& p : c.when) when.push_back(items::toJson<ojson>(p));
+                list.push_back({{"when", std::move(when)}, {"icon", key}});
+                if (c.when.empty()) break; // later cases can never match
+            }
+            itemRules[item] = std::move(list);
+        }
+        if (!itemAtlas.empty()) {
+            ojson atlas;
+            atlas["resource_pack_name"] = opt.name;
+            atlas["texture_name"]       = "atlas.items";
+            atlas["texture_data"]       = itemAtlas;
+            writeFile(opt.outPack / "textures" / "item_texture.json", atlas.dump(1));
+        }
+    }
+
     // Write the merged plane images and add them to the texture list
     for (auto& [key, png] : merger.pngs) {
         auto rel = "textures/jpb/" + opt.keyTag + "/merged/" + key.substr(key.rfind('_') + 1);
@@ -2941,6 +3214,7 @@ ConvertResult convertPack(ConvertOptions const& opt) {
     root["bedrock"]  = std::move(bedrock);
     if (!inheritedVariants.empty()) root["inherited_variants"] = std::move(inheritedVariants);
     if (!ctmJson.empty()) root["ctm"] = std::move(ctmJson);
+    if (!itemRules.empty()) root["items"] = std::move(itemRules);
     if (!writeFile(opt.outModels, root.dump())) {
         r.error = "Cannot write models.json: " + pathUtf8(opt.outModels);
         return r;

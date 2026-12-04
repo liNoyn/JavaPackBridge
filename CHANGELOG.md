@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Item icons follow Java 1.21.4 item definitions and OptiFine CIT per stack (damage, count, name, enchantments). Checked in game for a held item; inventory icons do not switch yet.
 - Grass, mycelium and podzol `snowy`, vine `up` and repeater `locked` are derived from neighbours while drawing. Comparators are `powered` while their output is on, and sea pickles that are alive are `waterlogged`.
 - OptiFine connected textures (CTM) are drawn. Kiln reads `optifine/ctm` properties, builds the 47 tiles from `ctm_compact` sets, and picks a tile for each face from its neighbours. Vanilla blocks a rule matches are drawn by Kiln.
 - Torches and other light sources keep lighting the terrain after switching packs inside a world (the renderer kept a pointer to the lighting config the reload replaced).
