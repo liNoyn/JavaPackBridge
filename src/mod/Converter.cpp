@@ -2503,6 +2503,192 @@ std::vector<CitRule> readCitRules(Layered& src, std::vector<std::string>& notes)
 }
 } // namespace
 
+// ------------------------------------------------------------------ 3D held items (Bedrock attachables)
+
+namespace {
+// Java display transform for one context
+struct Display {
+    std::array<double, 3> rotation{0, 0, 0}, translation{0, 0, 0}, scale{1, 1, 1};
+};
+
+std::optional<Display> readDisplay(Converter& conv, std::string const& rid, char const* context) {
+    std::string cur = rid;
+    std::unordered_set<std::string> seen;
+    while (!cur.empty() && seen.insert(cur).second) {
+        auto m = conv.rawModel(cur);
+        if (!m || !m->is_object()) break;
+        if (m->contains("display") && (*m)["display"].is_object() && (*m)["display"].contains(context)) {
+            auto const& d = (*m)["display"][context];
+            Display out;
+            auto read = [&](char const* key, std::array<double, 3>& v) {
+                if (d.contains(key) && d[key].is_array() && d[key].size() == 3)
+                    for (int i = 0; i < 3; ++i)
+                        if (d[key][i].is_number()) v[i] = d[key][i].get<double>();
+            };
+            read("rotation", out.rotation);
+            read("translation", out.translation);
+            read("scale", out.scale);
+            return out;
+        }
+        cur = m->contains("parent") && (*m)["parent"].is_string() ? (*m)["parent"].get<std::string>() : "";
+    }
+    return std::nullopt;
+}
+
+// Writes an attachable that draws the item's Java model in hand. Returns false when the model has no elements.
+bool writeAttachable(Converter& conv, ConvertOptions const& opt, std::string const& item, std::string const& rid) {
+    auto const& model = conv.resolveModel(rid);
+    if (!model || !model->elements.is_array() || model->elements.empty()) return false;
+    // Texture strip: every texture the faces use, scaled to one square size
+    std::vector<std::string> order;
+    std::map<std::string, int> slot;
+    for (auto const& e : model->elements)
+        if (e.contains("faces") && e["faces"].is_object())
+            for (auto const& [_, f] : e["faces"].items())
+                if (f.is_object() && f.contains("texture") && f["texture"].is_string())
+                    if (auto t = Converter::resolveTex(f["texture"].get<std::string>(), model->textures)) {
+                        auto [ns, path] = splitId(*t);
+                        auto id = ns + ":" + path;
+                        if (slot.try_emplace(id, (int)order.size()).second) order.push_back(id);
+                    }
+    if (order.empty() || order.size() > 16) return false;
+    struct Image {
+        int w = 0, h = 0;
+        std::vector<unsigned char> px;
+    };
+    std::vector<Image> images;
+    int side = 16;
+    for (auto const& id : order) {
+        auto [ns, path] = splitId(id);
+        auto png = conv.src.read("assets/" + ns + "/textures/" + path + ".png");
+        Image img;
+        int ch = 0;
+        auto* data = png ? stbi_load_from_memory(reinterpret_cast<stbi_uc const*>(png->data()), (int)png->size(), &img.w, &img.h, &ch, 4) : nullptr;
+        if (!data) {
+            img.w = img.h = 1;
+            img.px = {255, 0, 255, 255};
+        } else {
+            img.h = std::min(img.h, img.w); // first frame
+            img.px.assign(data, data + size_t(img.w) * img.h * 4);
+            stbi_image_free(data);
+        }
+        side = std::clamp(std::max(side, img.w), 16, 512);
+        images.push_back(std::move(img));
+    }
+    int width = side * (int)images.size(), height = side;
+    std::vector<unsigned char> strip(size_t(width) * height * 4);
+    for (size_t i = 0; i < images.size(); ++i)
+        for (int y = 0; y < side; ++y)
+            for (int x = 0; x < side; ++x) {
+                auto const& img = images[i];
+                std::memcpy(&strip[(size_t(y) * width + i * side + x) * 4], &img.px[(size_t(y * img.h / side) * img.w + x * img.w / side) * 4], 4);
+            }
+    std::string png;
+    stbi_write_png_to_func(
+        [](void* ctx, void* data, int size) { static_cast<std::string*>(ctx)->append(static_cast<char*>(data), size); },
+        &png, width, height, 4, strip.data(), width * 4
+    );
+    auto [_, name] = splitId(item);
+    auto safe = "jpb" + opt.keyTag + "_" + name;
+    auto texRel = "textures/jpb/" + opt.keyTag + "/attachables/" + name;
+    writeFile(opt.outPack / fs::u8path(texRel + ".png"), png);
+
+    // Java x runs the other way in Bedrock geometry, so east and west trade places
+    static std::map<std::string, std::string> const faceName{
+        {"north", "north"}, {"south", "south"}, {"east", "west"}, {"west", "east"}, {"up", "up"}, {"down", "down"}};
+    double s = side / 16.0;
+    ojson cubes = ojson::array();
+    for (auto const& e : model->elements) {
+        if (!e.contains("from") || !e.contains("to")) continue;
+        std::array<double, 3> from{}, to{};
+        for (int i = 0; i < 3; ++i) {
+            from[i] = e["from"][i].get<double>();
+            to[i]   = e["to"][i].get<double>();
+        }
+        ojson cube;
+        cube["origin"] = {8 - to[0], from[1], from[2] - 8};
+        cube["size"]   = {to[0] - from[0], to[1] - from[1], to[2] - from[2]};
+        if (e.contains("rotation") && e["rotation"].is_object()) {
+            auto const& r = e["rotation"];
+            double angle  = r.value("angle", 0.0);
+            auto axis     = r.value("axis", std::string("y"));
+            std::array<double, 3> origin{8, 8, 8};
+            if (r.contains("origin") && r["origin"].is_array() && r["origin"].size() == 3)
+                for (int i = 0; i < 3; ++i) origin[i] = r["origin"][i].get<double>();
+            cube["pivot"]    = {8 - origin[0], origin[1], origin[2] - 8};
+            cube["rotation"] = {axis == "x" ? -angle : 0.0, axis == "y" ? -angle : 0.0, axis == "z" ? angle : 0.0};
+        }
+        ojson faces = ojson::object();
+        if (e.contains("faces") && e["faces"].is_object())
+            for (auto const& [fname, f] : e["faces"].items()) {
+                if (!f.is_object() || !faceName.contains(fname) || !f.contains("texture") || !f["texture"].is_string()) continue;
+                auto t = Converter::resolveTex(f["texture"].get<std::string>(), model->textures);
+                if (!t) continue;
+                auto [ns, path] = splitId(*t);
+                int index = slot[ns + ":" + path];
+                std::array<float, 4> uv;
+                if (f.contains("uv") && f["uv"].is_array() && f["uv"].size() == 4) {
+                    for (int i = 0; i < 4; ++i) uv[i] = f["uv"][i].get<float>();
+                } else {
+                    float ff[3]{(float)from[0], (float)from[1], (float)from[2]}, tt[3]{(float)to[0], (float)to[1], (float)to[2]};
+                    uv = autoUv(fname, ff, tt);
+                }
+                faces[faceName.at(fname)] = {
+                    {"uv",      {index * side + uv[0] * s, uv[1] * s}},
+                    {"uv_size", {(uv[2] - uv[0]) * s, (uv[3] - uv[1]) * s}}
+                };
+            }
+        cube["uv"] = std::move(faces);
+        cubes.push_back(std::move(cube));
+    }
+    ojson geometry;
+    geometry["format_version"] = "1.16.0";
+    geometry["minecraft:geometry"] = ojson::array({{
+        {"description", {{"identifier", "geometry." + safe}, {"texture_width", width}, {"texture_height", height}}},
+        {"bones", ojson::array({
+            {{"name", "jpb_root"}, {"pivot", {0, 0, 0}}, {"binding", "q.item_slot_to_bone_name(c.item_slot)"}},
+            {{"name", "jpb_display"}, {"parent", "jpb_root"}, {"pivot", {0, 8, 0}}},
+            {{"name", "jpb_model"}, {"parent", "jpb_display"}, {"pivot", {0, 8, 0}}, {"cubes", std::move(cubes)}}
+        })}
+    }});
+    writeFile(opt.outPack / "models" / "entity" / fs::u8path(safe + ".geo.json"), geometry.dump(1));
+
+    // Java display transforms on the display bone; Bedrock's hand bones need a fixed turn first
+    auto animation = [&](char const* context, std::array<double, 3> baseRotation, std::array<double, 3> basePosition) {
+        auto d = readDisplay(conv, rid, context).value_or(Display{});
+        ojson bones;
+        bones["jpb_root"] = {{"rotation", baseRotation}, {"position", basePosition}};
+        bones["jpb_display"] = {
+            {"rotation", {-d.rotation[0], -d.rotation[1], d.rotation[2]}},
+            {"position", {-d.translation[0], d.translation[1], d.translation[2]}},
+            {"scale",    d.scale}
+        };
+        return ojson{{"loop", true}, {"bones", std::move(bones)}};
+    };
+    ojson animations;
+    animations["format_version"] = "1.8.0";
+    animations["animations"] = {
+        {"animation." + safe + ".first_person", animation("firstperson_righthand", {90, 60, -40}, {4, 3, 4})},
+        {"animation." + safe + ".third_person", animation("thirdperson_righthand", {90, 0, 0}, {0, 13, -3})}
+    };
+    writeFile(opt.outPack / "animations" / fs::u8path(safe + ".animation.json"), animations.dump(1));
+
+    ojson attachable;
+    attachable["format_version"] = "1.10.0";
+    attachable["minecraft:attachable"]["description"] = {
+        {"identifier", item},
+        {"materials", {{"default", "entity_alphatest"}, {"enchanted", "entity_alphatest_glint"}}},
+        {"textures", {{"default", texRel}, {"enchanted", "textures/misc/enchanted_item_glint"}}},
+        {"geometry", {{"default", "geometry." + safe}}},
+        {"animations", {{"first_person", "animation." + safe + ".first_person"}, {"third_person", "animation." + safe + ".third_person"}}},
+        {"scripts", {{"animate", ojson::array({{{"first_person", "c.is_first_person"}}, {{"third_person", "!c.is_first_person"}}})}}},
+        {"render_controllers", ojson::array({"controller.render.item_default"})}
+    };
+    writeFile(opt.outPack / "attachables" / fs::u8path(safe + ".json"), attachable.dump(1));
+    return true;
+}
+} // namespace
+
 ConvertResult convertPack(ConvertOptions const& opt) {
     ConvertResult r;
     Layered       src;
@@ -3176,6 +3362,31 @@ ConvertResult convertPack(ConvertOptions const& opt) {
             }
             itemRules[item] = std::move(list);
         }
+        // Items whose model has 3D elements are drawn in hand with an attachable (block items keep Bedrock's own shape)
+        size_t attachables = 0;
+        for (auto const& file : src.list("assets/minecraft/items/")) {
+            if (!file.ends_with(".json") || !src.inPack(file)) continue;
+            auto name = file.substr(std::string("assets/minecraft/items/").size());
+            name.resize(name.size() - 5);
+            if (name.find('/') != std::string::npos || names.contains(name)) continue;
+            auto text = src.read(file);
+            auto definition = text ? parseJson(*text) : std::nullopt;
+            if (!definition || !definition->is_object() || !definition->contains("model")) continue;
+            // Follow default branches down to a plain model
+            ojson const* node = &(*definition)["model"];
+            for (int depth = 0; depth < 16 && node->is_object(); ++depth) {
+                auto type = stripMinecraft(node->value("type", std::string{}));
+                if (type == "condition" && node->contains("on_false")) node = &(*node)["on_false"];
+                else if ((type == "select" || type == "range_dispatch") && node->contains("fallback")) node = &(*node)["fallback"];
+                else break;
+            }
+            if (!node->is_object() || stripMinecraft(node->value("type", std::string{})) != "model" || !node->contains("model")
+                || !(*node)["model"].is_string())
+                continue;
+            auto [ns, path] = splitId((*node)["model"].get<std::string>());
+            if (writeAttachable(conv, opt, "minecraft:" + name, ns + ":" + path)) ++attachables;
+        }
+        if (attachables) conv.note("3D held items: " + std::to_string(attachables));
         if (!itemAtlas.empty()) {
             ojson atlas;
             atlas["resource_pack_name"] = opt.name;
