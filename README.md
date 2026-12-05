@@ -45,7 +45,7 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 
 ## Install
 
-1. Build the mod (see [Build](#build)) and copy `bin/Kiln` into your game's `mods` folder.
+1. Download `Kiln-<version>.zip` from [Releases](https://github.com/liNoyn/Kiln/releases) and extract its `Kiln` folder into your game's `mods` folder (or build the mod, see [Build](#build), and copy `bin/Kiln`).
 2. Put Java resource packs into `mods/Kiln/packs/`.
 3. Start the game. The first launch takes longer because textures are matched and packs are converted.
 4. On the home screen, open **Settings → Global Resources** and activate the packs whose names start with `Java:`.
