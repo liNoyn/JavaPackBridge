@@ -1,41 +1,34 @@
-// ImGui overlay drawn over the game. From Tessera (AFAlimru/Tessera, LGPL-3.0), which adapted ModMenuBE's overlay (MIT).
+// ImGui overlay drawn over the game. Ported from ModMenu's renderer (liNoyn/ModMenu, MIT): DXGI Present is
+// hooked, D3D12 swap chains are drawn through D3D11On12, and the game window's input goes to the window while
+// it is open.
 #pragma once
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <Windows.h>
+#include <string>
+#include <string_view>
 
-#include <imgui.h>
+namespace jpb::ui {
 
-namespace jpb::ui::overlay {
+// Implemented by the screen (PackScreen.cpp). draw runs on the render thread inside an ImGui frame.
+bool        needsFrame();
+bool        isOpen();
+bool        blocksInput();
+void        draw(float width, float height);
+void        renderFailed(); // the renderer cannot draw: give the input back
+float       fontScale(float height);
+std::string glyphText(); // every fixed string the screen shows
 
-// Hooks DXGI Present/ResizeBuffers (draws with D3D12 directly, or D3D11), the game window's
-// window procedure and the game's mouse feed. Safe to call again; false when it cannot draw.
+// Kiln's log (Hooks.cpp).
+void logInfo(std::string const& text);
+void logWarn(std::string const& text);
+
+namespace overlay {
+// Hooks the renderer. Safe to call again; false when it cannot draw.
 bool install();
 void uninstall();
-bool installed();
+// An RGBA picture for ImGui, cached under `key`; nullptr while there is no device. Render thread.
+void* texture(std::string const& key, unsigned char const* rgba, int width, int height);
+// Records text about to be drawn so missing characters are added to the font.
+void noteText(std::string_view text);
+} // namespace overlay
 
-HWND gameWindow();
-
-// Render thread only (inside the screen's frame callbacks).
-// An RGBA picture for ImGui::Image / AddImage; 0 when it cannot be made.
-ImTextureID createTexture(void const* rgba, int width, int height);
-void        releaseTexture(ImTextureID texture);
-
-} // namespace jpb::ui::overlay
-
-// Callbacks from the overlay into the screen. All run on the render thread except
-// handleWindowMessage (window thread) and blocksGameInput (any thread).
-namespace jpb::ui {
-bool wantsFrame();
-// Before ImGui::NewFrame: rebuild fonts if needed. true when the font atlas changed.
-bool prepareFrame(float width, float height);
-void drawFrame();
-void onDeviceLost();
-bool handleWindowMessage(UINT msg, WPARAM wParam, LPARAM lParam);
-bool blocksGameInput();
-// Render thread, every frame while the window is closed, once nothing of the game's graphics is
-// held any more.
-void graphicsReleased();
 } // namespace jpb::ui

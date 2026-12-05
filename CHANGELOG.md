@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The resource pack screen is now Kiln's own window, taken from Tessera's (ImGui overlay with an OreUI-style theme): two columns as in Java Edition, pack icons and descriptions, arrow buttons and drag and drop, a Java tag on converted packs, and help. Kiln registers with ModMenu and ModMenuBE, whose Config button opens this screen, and ships a `modmenu.json` with its description and links.
+- The resource pack screen is now Kiln's own window in ModMenu's look, built on ModMenu's renderer: two lists (Available and Active), pack icons and descriptions, a Java tag on converted packs, arrow buttons, double-click and drag and drop, and keyboard control. Kiln registers with ModMenu and ModMenuBE, whose Config button opens this screen, and ships a `modmenu.json` with its description and links. A reload without a world open finishes at once.
 - `jpbconv` can write an HTML report with a texture preview (`--report`) and package the result as an `.mcpack` (`--mcpack`).
 - Added `assets/kiln/state_textures.json` rules (textures on Bedrock block states as full cubes) and a C API for other mods (`include/kiln_api.h`).
 - Java files inside Bedrock resource packs are converted. Without the Java jar, common vanilla parent models are replaced by built-in stand-ins.

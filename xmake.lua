@@ -14,8 +14,8 @@ add_requires("levilamina 26.60.0", {configs = {target_type = "client"}})
 add_requires("levibuildscript")
 -- Read Java pack zips and rotate PNGs (the conversion runs inside the mod).
 add_requires("miniz", "stb")
--- The resource pack screen (Kiln's own window over the game, as in Tessera and ModMenuBE).
-add_requires("imgui v1.91.9", {configs = {shared = false, win32 = true, dx11 = true, dx12 = true, freetype = false}})
+-- The resource pack screen (an ImGui overlay ported from ModMenu).
+add_requires("imgui v1.91.9", {configs = {shared = false, win32 = true, dx11 = true}})
 
 if not has_config("vs_runtime") then
     set_runtimes("MD")

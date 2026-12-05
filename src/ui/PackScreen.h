@@ -1,5 +1,5 @@
-// The resource pack screen: Kiln's own window (ImGui overlay) for the game's global resource packs,
-// laid out like Java's resource pack screen. The layout follows Tessera's pack screen (LGPL-3.0).
+// The resource pack screen: Kiln's own window (ImGui overlay) for the game's global resource packs, drawn in
+// ModMenu's look (liNoyn/ModMenu, MIT).
 #pragma once
 
 #include <string>

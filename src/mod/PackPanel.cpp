@@ -3,7 +3,6 @@
 #include "mod/PackPanel.h"
 #include "mod/PackSwitch.h"
 #include "ui/PackScreen.h"
-#include "ui/UiCommon.h"
 #include "ui/Overlay.h"
 
 #include "modmenu/ModMenuApi.h" // third_party/modmenu (MIT): a plain C ABI, looked up at run time
@@ -91,7 +90,7 @@ void openScreen() {
     if (ui::packscreen::isOpen()) return;
     auto list = readGlobalPacks(gHost.isJava);
     if (!list.error.empty()) {
-        ui::log::warn("pack screen: cannot read the resource pack list ({})", list.error);
+        ui::logWarn("Pack screen: cannot read the resource pack list (" + list.error + ")");
         return;
     }
     std::vector<ui::packscreen::Pack> packs;
@@ -112,7 +111,7 @@ void openScreen() {
     ui::packscreen::setPacks(std::move(packs));
     ui::packscreen::setStatus({});
     gLastStatus = resourceReloadStatus(); // only changes from now on are shown
-    if (!ui::packscreen::open()) ui::log::warn("pack screen: the overlay cannot draw");
+    if (!ui::packscreen::open()) ui::logWarn("Pack screen: the overlay cannot draw");
 }
 
 // ---- ModMenu (liNoyn/ModMenu) and ModMenuBE (AFAlimru/ModMenuBE): their Config button opens the screen.
@@ -132,7 +131,7 @@ void pollModMenu() {
         ModMenuApi const* api = get ? get(1) : nullptr;
         if (!api || !api->setExternalScreen(kModName, &openFromMenu, nullptr)) continue;
         gMenuApi = api;
-        ui::log::info("{}: Kiln's Config button opens the resource pack screen", dll == std::wstring_view(L"ModMenu.dll") ? "ModMenu" : "ModMenuBE");
+        ui::logInfo(std::string(dll == std::wstring_view(L"ModMenu.dll") ? "ModMenu" : "ModMenuBE") + ": Kiln's Config button opens the resource pack screen");
         return;
     }
 }
@@ -152,7 +151,7 @@ void frame() {
             if (it != gShown.end()) chosen.push_back(*it);
         }
         auto const error = applyGlobalPacks(chosen);
-        if (!error.empty()) ui::log::warn("pack screen: cannot apply the packs ({})", error);
+        if (!error.empty()) ui::logWarn("Pack screen: cannot apply the packs (" + error + ")");
     }
     if (ui::packscreen::takeReload() && !resourceReloadBusy()) requestResourceReload();
     if (ui::packscreen::takeOpenFolder()) {
@@ -172,7 +171,6 @@ void installPackPanel(PackPanelHost host) {
     if (gInstalled) return;
     gHost      = std::move(host);
     gInstalled = true;
-    ui::setLogger(&ll::mod::NativeMod::current()->getLogger());
     setFrameCallback(frame);
     auto& bus = ll::event::EventBus::getInstance();
     gListeners.push_back(bus.emplaceListener<ll::event::input::KeyInputEvent>([](auto& event) {
@@ -222,7 +220,6 @@ void uninstallPackPanel() {
     gMenuApi = nullptr;
     ui::packscreen::close();
     ui::overlay::uninstall();
-    ui::setLogger(nullptr);
 }
 
 } // namespace jpb
