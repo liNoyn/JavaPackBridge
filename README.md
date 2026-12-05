@@ -57,7 +57,7 @@ Java packs are converted at startup, so a pack newly dropped into the `packs` fo
 
 ## Limitations
 
-- Converts Java blocks, block textures, and flat icons for mapped vanilla items. For Java 1.21.4 item definitions, static generated models, composites of those models, and constant RGB tints can be baked into a Bedrock item texture. Item 3D geometry, runtime item conditions, entity models, GUI, fonts, sounds, shaders, and mod-specific extensions remain unsupported.
+- Entity models, GUI, fonts, sounds, shaders, and mod-specific extensions are not converted. Item icons chosen per stack switch in hand but not yet in the inventory or hotbar, and CIT `model=` rules are drawn as their texture only. OptiFine CTM `overlay` is not supported.
 - Switching packs inside a world is new and has been tested on few setups. Adding a pack shows the game's own loading screen for about 20 seconds; removing one takes about 2 seconds. Restart the game if textures look wrong after a switch.
 - On Bedrock 1.26.60.05, switching worlds in the same session can crash with converted Bedrock packs. The crash reproduced with a converted Faithful 32x pack active and the mod unloaded. The same worlds switched successfully with their resource packs removed. The underlying cause is still unknown.
 - Offline checks against 105 distributed packs found problems that are still open:
