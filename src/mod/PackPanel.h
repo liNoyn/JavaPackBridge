@@ -1,6 +1,7 @@
 #pragma once
 
-// In-game resource pack screen (F6): the global resource packs, switched and ordered inside a world.
+// In-game resource pack screen (F6, F3+P, or the Config button of ModMenu / ModMenuBE): the global resource
+// packs, switched and ordered inside a world, in Kiln's own window (ui/PackScreen).
 
 #include <filesystem>
 #include <functional>

@@ -37,6 +37,9 @@ void        requestResourceReload();
 bool        resourceReloadBusy();
 std::string resourceReloadStatus();
 
+// Main thread, once a frame (after the game's frame): runs this callback. nullptr removes it.
+void setFrameCallback(void (*callback)());
+
 // Client thread, once a frame: redraws blocks whose look depends on block entity data.
 void tickWatchedBlocks();
 

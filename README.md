@@ -56,7 +56,9 @@ Remove the old `mods/JavaPackBridge` folder (or disable that mod) before startin
 
 ### Switching packs inside a world
 
-Press **F6** (or **F3+P**) in a world to open the resource pack screen. It lists the same global resource packs as Settings → Global Resources. Move packs between **Available** and **Active** (Space), order the active ones (top has priority), and press **Done**. The game reloads its resources without leaving the world; the choice is saved for the next start. **Reload resources** (or **F3+R**) reloads the current packs. The screen follows the system language (English, Japanese, Simplified and Traditional Chinese).
+Press **F6** (or **F3+P**) in a world to open the resource pack screen, Kiln's own window laid out like Java Edition's. It lists the same global resource packs as Settings → Global Resources, with each pack's icon and description; packs converted by Kiln are tagged **Java**. Click the arrows or drag packs between **Available** and **Active**, order the active ones (top has priority), and press **Done**. The game reloads its resources without leaving the world; the choice is saved for the next start. **Reload resources** (or **F3+R**) reloads the current packs, and **?** shows help. The screen follows the system language (English, Japanese, Simplified and Traditional Chinese).
+
+With [ModMenu](https://github.com/liNoyn/ModMenu) or [ModMenuBE](https://github.com/AFAlimru/ModMenuBE) installed, Kiln is listed there with its description and links, and its **Config** button opens the same screen.
 
 Java packs are converted at startup, so a pack newly dropped into the `packs` folder appears after the next launch.
 
@@ -154,12 +156,14 @@ Pack authors can add two options at the end:
 ## Acknowledgments
 
 - [LeviLamina](https://github.com/LiteLDev/LeviLamina) by LiteLDev: the mod loader and the game headers Kiln is built on.
-- [Tessera](https://github.com/AFAlimru/Tessera) by AFAlimru (LGPL-3.0): the in-world pack switching follows its approach (replacing the full stack the loader serves, running the game's own reload routine, waiting for the terrain atlas, and refreshing player skins afterwards). The conversion of Java flowing water and lava textures to Bedrock's layout also comes from its findings, and its feature list guided which gaps Kiln filled next.
+- [Tessera](https://github.com/AFAlimru/Tessera) by AFAlimru (LGPL-3.0): the in-world pack switching follows its approach (replacing the full stack the loader serves, running the game's own reload routine, waiting for the terrain atlas, and refreshing player skins afterwards). The resource pack screen comes from Tessera's: its ImGui overlay, fonts and OreUI-style theme are copied into `src/ui/`, and the screen follows its layout. The conversion of Java flowing water and lava textures to Bedrock's layout also comes from its findings, and its feature list guided which gaps Kiln filled next.
+- [ModMenuBE](https://github.com/AFAlimru/ModMenuBE) by AFAlimru (MIT): Tessera's overlay, fonts and theme were adapted from it, and Kiln registers with its C API.
+- [ModMenu](https://github.com/liNoyn/ModMenu) (MIT): Kiln registers with its C API (`third_party/modmenu/ModMenuApi.h`) and ships a `modmenu.json`.
 - [Chunker](https://github.com/HiveGamesOSS/Chunker) by Hive Games (MIT): the Bedrock to Java block state table (`data/state_map.json`, shipped with the mod) is generated from its block mappings. See [`data/NOTICE.md`](data/NOTICE.md) and `tools/statemap/` to regenerate it.
 - [Continuity](https://github.com/PepperCode1/Continuity) by PepperCode1 (LGPL-3.0): the connected texture tile tables follow it, and it matches OptiFine.
 - [ViaBedrock](https://github.com/RaphiMC/ViaBedrock) by RaphiMC: earlier versions read its block state mappings, which shaped how Kiln derives states Bedrock lacks.
 - [OptiFine](https://optifine.net), [Respackopts](https://modrinth.com/mod/respackopts) and [labPBR](https://shaderlabs.org/wiki/LabPBR_Material_Standard): the pack formats Kiln reads.
-- [miniz](https://github.com/richgel999/miniz) and [stb](https://github.com/nothings/stb): ZIP and PNG handling, fetched at build time under their own licenses.
+- [Dear ImGui](https://github.com/ocornut/imgui), [miniz](https://github.com/richgel999/miniz) and [stb](https://github.com/nothings/stb): the pack screen, ZIP and PNG handling, fetched at build time under their own licenses.
 
 ## Legal
 

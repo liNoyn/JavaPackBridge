@@ -56,6 +56,7 @@ std::atomic<bool>     gRequested{false};
 // 0 idle, 1 waiting for the terrain atlas, 2 atlas built
 std::atomic<int>      gStage{0};
 int                   gWaited = 0; // frames in the current stage (main thread)
+std::atomic<void (*)()> gFrameCallback{nullptr};
 std::chrono::steady_clock::time_point gSkinStart;
 int                   gSkinPass = 0; // 1..2 while skin refresh passes are due
 
@@ -190,6 +191,7 @@ void keepRendererLighting(ClientInstance& client) {
 LL_TYPE_INSTANCE_HOOK(JpbEndFrameHook, ll::memory::HookPriority::Normal, MinecraftGame, &MinecraftGame::endFrame, void) {
     origin();
     tickWatchedBlocks();
+    if (auto callback = gFrameCallback.load()) callback();
     int const stage = gStage.load(std::memory_order_acquire);
     gWaited         = stage == 0 ? 0 : gWaited + 1;
     if (stage != 0 && gWaited % 60 == 0) trace("waiting: stage=" + std::to_string(stage) + " frames=" + std::to_string(gWaited));
@@ -244,6 +246,13 @@ LL_TYPE_INSTANCE_HOOK(JpbEndFrameHook, ll::memory::HookPriority::Normal, Minecra
         trace("calling _onActiveResourcePacksChanged");
         _onActiveResourcePacksChanged(getResourcePackManager(), true);
         trace("_onActiveResourcePacksChanged returned");
+        // Without a world the game does not build the terrain atlas now (it does when a world loads), so there is
+        // nothing to wait for: the new stack is used from the next world on.
+        if (auto client = ll::service::getClientInstance(); !client || !client->getLevel()) {
+            gStage.store(0, std::memory_order_release);
+            logger().info("Resource reload finished (no world open)");
+            setStatus("reload-done");
+        }
     } catch (std::exception const& e) {
         gStage.store(0, std::memory_order_release);
         logger().error("Resource reload failed to start: {}", e.what());
@@ -391,6 +400,8 @@ std::string resourceReloadStatus() {
 }
 
 void debugTrace(std::string const& text) { trace(text); }
+
+void setFrameCallback(void (*callback)()) { gFrameCallback = callback; }
 
 void installPackSwitch() {
     if (gInstalled) return;

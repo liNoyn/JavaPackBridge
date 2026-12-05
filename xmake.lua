@@ -14,6 +14,8 @@ add_requires("levilamina 26.60.0", {configs = {target_type = "client"}})
 add_requires("levibuildscript")
 -- Read Java pack zips and rotate PNGs (the conversion runs inside the mod).
 add_requires("miniz", "stb")
+-- The resource pack screen (Kiln's own window over the game, as in Tessera and ModMenuBE).
+add_requires("imgui v1.91.9", {configs = {shared = false, win32 = true, dx11 = true, dx12 = true, freetype = false}})
 
 if not has_config("vs_runtime") then
     set_runtimes("MD")
@@ -41,20 +43,21 @@ target("Kiln")
         )
         set_toolchains("clang-cl")
     end
-    add_packages("levilamina", "miniz", "stb")
-    add_syslinks("shell32") -- ShellExecuteW (open the pack folder from the pack screen)
+    add_packages("levilamina", "miniz", "stb", "imgui")
+    add_syslinks("shell32", "user32", "imm32", "d3d11", "d3d12", "dxgi") -- the pack screen's overlay and folder button
     set_kind("shared")
     set_languages("c++20")
     set_symbols("debug")
     add_headerfiles("src/**.h")
     add_files("src/**.cpp")
-    add_includedirs("src")
+    add_includedirs("src", "third_party")
     -- Ship the Bedrock -> Java block state table (generated from Chunker, MIT) and its notice with the mod.
     after_build(function (target)
         local out = path.join(os.projectdir(), "bin", target:name())
         os.mkdir(out)
         os.cp(path.join(os.projectdir(), "data", "state_map.json"), out)
         os.cp(path.join(os.projectdir(), "data", "NOTICE.md"), path.join(out, "state_map.NOTICE.md"))
+        os.cp(path.join(os.projectdir(), "data", "modmenu.json"), out)
     end)
 
 -- Command that only converts (converts a Java pack without launching the game). Build with: xmake build jpbconv

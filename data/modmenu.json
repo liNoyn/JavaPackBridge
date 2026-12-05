@@ -1,0 +1,17 @@
+{
+  "displayName": "Kiln",
+  "description": {
+    "en_US": "Draws the block models of Java Edition resource packs. Config opens the resource pack screen.",
+    "ja_JP": "Java版リソースパックのブロックモデルを描画します。設定ボタンでリソースパック画面を開きます。",
+    "zh_CN": "绘制 Java 版资源包的方块模型。“配置”打开资源包界面。",
+    "zh_TW": "繪製 Java 版資源包的方塊模型。「設定」開啟資源包畫面。"
+  },
+  "authors": ["Noyn"],
+  "license": "LGPL-3.0",
+  "links": {
+    "source": "https://github.com/liNoyn/Kiln",
+    "issues": "https://github.com/liNoyn/Kiln/issues"
+  },
+  "badges": ["client"],
+  "update": { "github": "liNoyn/Kiln" }
+}
