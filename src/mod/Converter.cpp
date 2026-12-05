@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <fstream>
 #include <climits>
@@ -3029,6 +3030,81 @@ ConvertResult convertPack(ConvertOptions const& opt) {
         slot[skey] = ref->second;
         ++r.states;
       }
+    }
+
+    // Low-level rules (assets/kiln/state_textures.json): textures on a Bedrock block as a full cube, without models.
+    // {"rules":[{"block":"minecraft:stone","states":{"stone_type":"granite"},"texture":"block/a",
+    //            "faces":{"up":"block/top","down":"block/bottom","side":"block/side"},"tint":false}]}
+    std::deque<std::vector<Model>> ruleModels;
+    if (auto text = src.read("assets/kiln/state_textures.json")) {
+        auto rules = parseJson(*text);
+        if (!rules || !rules->is_object() || !rules->contains("rules") || !(*rules)["rules"].is_array()) {
+            conv.note("Cannot read assets/kiln/state_textures.json");
+        } else {
+            for (auto const& rule : (*rules)["rules"]) {
+                if (!rule.is_object() || !rule.contains("block") || !rule["block"].is_string()) continue;
+                auto block = rule["block"].get<std::string>();
+                if (block.find(':') == std::string::npos) block = "minecraft:" + block;
+                auto textureFor = [&](std::string const& face) -> std::string {
+                    if (rule.contains("faces") && rule["faces"].is_object()) {
+                        auto const& faces = rule["faces"];
+                        if (faces.contains(face) && faces[face].is_string()) return faces[face].get<std::string>();
+                        bool side = face != "up" && face != "down";
+                        if (side && faces.contains("side") && faces["side"].is_string()) return faces["side"].get<std::string>();
+                        if (faces.contains("all") && faces["all"].is_string()) return faces["all"].get<std::string>();
+                    }
+                    return rule.value("texture", std::string{});
+                };
+                Model model;
+                model.fromPack = true;
+                El el;
+                el.to[0] = el.to[1] = el.to[2] = 16;
+                for (auto face : kFaces) {
+                    auto id = textureFor(std::string(face));
+                    if (id.empty()) continue;
+                    auto [ns, path] = splitId(id);
+                    Face f;
+                    f.jtex = ns + ":" + path;
+                    f.tex  = conv.texKey(f.jtex);
+                    f.uv[2] = f.uv[3] = 16;
+                    f.cull = std::string(face);
+                    if (rule.value("tint", false)) f.tint = 0;
+                    auto alpha = conv.alphaKinds(f.jtex, f.uv);
+                    f.cutout = alpha.first;
+                    f.blend  = alpha.second;
+                    el.faces[std::string(face)] = std::move(f);
+                }
+                if (el.faces.empty()) continue;
+                model.elements.push_back(std::move(el));
+                auto& group = ruleModels.emplace_back();
+                group.push_back(std::move(model));
+                size_t plan = modelPlans.size();
+                modelPlans.push_back({{&group}, false, false});
+                size_t matched = 0;
+                for (auto const& [bkey, _] : table->items()) {
+                    auto [bname, bprops] = parseState(bkey);
+                    if (bname != block) continue;
+                    bool ok = true;
+                    if (rule.contains("states") && rule["states"].is_object())
+                        for (auto const& [k, v] : rule["states"].items()) {
+                            auto it = bprops.find(k);
+                            if (it == bprops.end() || it->second != propValue(v)) ok = false;
+                        }
+                    if (!ok) continue;
+                    std::string skey;
+                    for (auto& [k, v] : bprops) {
+                        if (!skey.empty()) skey += ',';
+                        skey += k + "=" + v;
+                    }
+                    auto& slot = bedrockSorted[bname];
+                    if (slot.is_null()) slot = ojson::object();
+                    slot[skey] = plan;
+                    ++matched;
+                }
+                if (!matched) conv.note("state_textures.json: no Bedrock state matches the rule for " + block);
+                r.states += matched;
+            }
+        }
     }
 
     // Keep only plans reachable from the final state map.

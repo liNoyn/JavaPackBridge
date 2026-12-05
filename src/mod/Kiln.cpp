@@ -2467,3 +2467,35 @@ bool Kiln::disable() {
 } // namespace jpb
 
 LL_REGISTER_MOD(jpb::Kiln, jpb::Kiln::getInstance());
+
+// ------------------------------------------------------------------ C API (include/kiln_api.h)
+
+extern "C" {
+__declspec(dllexport) int kiln_api_version() { return 1; }
+
+__declspec(dllexport) int kiln_enabled() { return jpb::Kiln::getInstance().config().enabled ? 1 : 0; }
+
+__declspec(dllexport) int kiln_active_packs(char* buf, int size) {
+    auto packs = jpb::Kiln::getInstance().currentPack();
+    if (buf && size > 0) {
+        auto n = std::min<size_t>(packs.size(), size_t(size - 1));
+        std::memcpy(buf, packs.data(), n);
+        buf[n] = '\0';
+    }
+    return (int)packs.size();
+}
+
+__declspec(dllexport) int kiln_draws_block(char const* bedrockName) {
+    if (!bedrockName) return 0;
+    auto set = jpb::Kiln::getInstance().currentSet();
+    return set && set->bedrock.contains(bedrockName) ? 1 : 0;
+}
+
+__declspec(dllexport) int kiln_request_reload() {
+    if (jpb::resourceReloadBusy()) return 0;
+    jpb::requestResourceReload();
+    return 1;
+}
+
+__declspec(dllexport) int kiln_reload_busy() { return jpb::resourceReloadBusy() ? 1 : 0; }
+}

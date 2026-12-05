@@ -68,6 +68,26 @@ Java packs are converted at startup, so a pack newly dropped into the `packs` fo
 - A jukebox's model updates within about half a second after a disc is inserted or removed; this has not been checked in game yet.
 - Not every converted block has been checked in game.
 
+## For pack authors and mod developers
+
+### `state_textures.json`
+
+A pack can put textures on a Bedrock block without writing models. Add `assets/kiln/state_textures.json`:
+
+```json
+{"rules": [
+  {"block": "minecraft:stone", "texture": "block/my_stone"},
+  {"block": "minecraft:barrel", "states": {"open_bit": "1"},
+   "faces": {"up": "block/barrel_top_open", "down": "block/barrel_bottom", "side": "block/barrel_side"}, "tint": false}
+]}
+```
+
+`block` and `states` use Bedrock names and values. Each rule draws a full cube; faces with no texture are left out. Rules are applied after the pack's blockstates, so they win.
+
+### C API
+
+Kiln.dll exports a few C functions for other mods; see [`include/kiln_api.h`](include/kiln_api.h). Look them up with `GetProcAddress`, so your mod still loads without Kiln. They report whether Kiln is on, which Java packs are active, and whether Kiln draws a given Bedrock block, and they can ask for a resource reload.
+
 ## Build
 
 Requires [xmake](https://xmake.io) and LLVM (`clang-cl`) with the Visual Studio build tools.

@@ -1159,7 +1159,10 @@ int wmain(int argc, wchar_t** argv) {
                 fs::create_directories(sa / "textures/block");
                 check(stbi_write_png((sa / "textures/block" / (std::string(t) + ".png")).string().c_str(), 4, 4, 4, px, 16) != 0, "fixture");
             }
-            write(root / "standin-states.json", R"({"minecraft:stone":"minecraft:stone","minecraft:dirt":"minecraft:dirt"})");
+            write(root / "standin-states.json", R"({"minecraft:stone":"minecraft:stone","minecraft:dirt":"minecraft:dirt",
+                "minecraft:cobblestone":"minecraft:cobblestone"})");
+            write(standIn / "assets/kiln/state_textures.json",
+                R"({"rules":[{"block":"cobblestone","faces":{"up":"block/s_end","side":"block/s_side"}}]})");
             auto standOptions = options;
             standOptions.pack = standIn;
             standOptions.lowerPacks.clear();
@@ -1168,13 +1171,15 @@ int wmain(int argc, wchar_t** argv) {
             standOptions.outPack = root / "standin-result/resource_pack";
             standOptions.outModels = root / "standin-result/models.json";
             auto standResult = jpb::convertPack(standOptions);
-            check(standResult.ok && standResult.bedrockBlocks == 2, "stand-in parents resolve without the jar");
+            check(standResult.ok && standResult.bedrockBlocks == 3, "stand-in parents and the state_textures rule");
             auto standModels = read(standOptions.outModels);
             auto const& stoneFaces = standModels["variants"][standModels["bedrock"]["minecraft:stone"][""].get<size_t>()][0]["elements"][0]["faces"];
             check(stoneFaces.size() == 6 && stoneFaces["up"]["tex"] != stoneFaces["north"]["tex"], "cube_column ends and sides");
             auto const& slab = standModels["variants"][standModels["bedrock"]["minecraft:dirt"][""].get<size_t>()][0]["elements"][0];
             check(slab["to"][1].get<double>() == 8.0, "slab is half height");
-            std::cout << "PASS: built-in stand-in parent models work without the Java jar\n";
+            auto const& ruleFaces = standModels["variants"][standModels["bedrock"]["minecraft:cobblestone"][""].get<size_t>()][0]["elements"][0]["faces"];
+            check(ruleFaces.size() == 5 && !ruleFaces.contains("down"), "state_textures.json faces (no texture for down)");
+            std::cout << "PASS: built-in stand-in parent models and state_textures.json rules\n";
         }
         return 0;
     } catch (std::exception const& ex) {
