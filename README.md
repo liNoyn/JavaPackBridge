@@ -122,6 +122,11 @@ pack's declared resource format for overlays.
 
 Use absolute paths; `xmake run` starts the program in the build output directory.
 
+Pack authors can add two options at the end:
+
+- `--report` writes `<out>/report.html`: the conversion summary, every note (missing models and textures, unsupported CTM or CIT rules), and a preview of the textures each converted block uses.
+- `--mcpack <file>` packages the generated Bedrock resource pack as an `.mcpack` for import.
+
 ## Legal
 
 - This project is not affiliated with or endorsed by Mojang or Microsoft.

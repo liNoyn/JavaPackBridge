@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `jpbconv` can write an HTML report with a texture preview (`--report`) and package the result as an `.mcpack` (`--mcpack`).
 - Added `assets/kiln/state_textures.json` rules (textures on Bedrock block states as full cubes) and a C API for other mods (`include/kiln_api.h`).
 - Java files inside Bedrock resource packs are converted. Without the Java jar, common vanilla parent models are replaced by built-in stand-ins.
 - labPBR `_n` and `_s` maps are converted to Bedrock texture sets, and the pack declares the `pbr` capability.
