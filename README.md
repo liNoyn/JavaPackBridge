@@ -10,20 +10,32 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 
 ## What it handles
 
+### Blocks
+
 - Block models from `blockstates` and `models`: variants, multipart, weighted random models, element rotations, `uvlock`
 - Java face UVs, tinting, cutout and translucent faces, and `"shade": false` elements
+- Block states that Bedrock does not have, derived while drawing: connections, redstone, pistons, note blocks, sculk sensors, target blocks, leaves `distance`, jukebox `has_record`, grass, mycelium and podzol `snowy`, vine `up`, repeater `locked`, and door values that Bedrock stores on only one half. Comparators use Bedrock's output flag for `powered`, and live sea pickles are `waterlogged`
+- OptiFine connected textures (`optifine/ctm` and `mcpatcher/ctm`): `ctm`, `ctm_compact`, `horizontal`, `vertical`, `horizontal+vertical`, `vertical+horizontal`, `top`, `random`, `repeat` and `fixed`, matched by block or by texture. `connect=tile` joins blocks that use the matched texture
+- Without the Java jar, common vanilla parent models (`cube_all`, `cube_column`, `cube_bottom_top`, `orientable`, `leaves`, `cross`, slabs, carpet, `item/generated`) come from Kiln's own stand-ins
+
+### Textures
+
 - Animated block textures (frame order, timing and interpolation)
-- labPBR normal (`_n`) and specular (`_s`) maps become Bedrock texture sets (normal and MER) for Vibrant Visuals and ray tracing. Not checked in game yet.
-- OptiFine connected textures (`optifine/ctm` and `mcpatcher/ctm`): `ctm`, `ctm_compact`, `horizontal`, `vertical`, `horizontal+vertical`, `vertical+horizontal`, `top`, `random`, `repeat` and `fixed`, matched by block or by texture. `overlay` is not supported, and `connect=tile` joins blocks that use the matched texture.
 - Texture-only packs: changed textures are placed at the matching Bedrock texture paths
+- labPBR normal (`_n`) and specular (`_s`) maps become Bedrock texture sets (normal and MER) for Vibrant Visuals and ray tracing
+
+### Items
+
+- Block items (inventory, held, dropped) keep their 3D Bedrock shape
+- Other items whose Java model has `elements` are drawn in 3D when held, through generated Bedrock attachables
+- Item icons chosen per stack from Java 1.21.4 item definitions (`condition`, `select`, `range_dispatch` on damage, count, custom name, enchantments and display context) and OptiFine CIT (`items`, `damage`, `stackSize`, `enchantmentIDs`, `enchantmentLevels`, `nbt.display.Name`)
+
+### Packs
+
 - Stacking several packs, including overlays, `filter.block` and nested ZIPs
 - Bedrock resource packs that carry Java files (`assets/minecraft/...` next to `manifest.json`) in `development_resource_packs` or `resource_packs` are converted too and listed as Java packs
-- Without the Java jar, common vanilla parent models (`cube_all`, `cube_column`, `cube_bottom_top`, `orientable`, `leaves`, `cross`, slabs, carpet, `item/generated`) come from Kiln's own stand-ins
 - [Respackopts](https://modrinth.com/mod/respackopts) conditional files, configured with a JSON file
-- Block states that Bedrock does not have, derived while drawing: connections, redstone, pistons, note blocks, sculk sensors, target blocks, leaves `distance`, jukebox `has_record`, grass, mycelium and podzol `snowy`, vine `up`, repeater `locked`, and door values that Bedrock stores on only one half. Comparators use Bedrock's output flag for `powered`, and live sea pickles are `waterlogged`
-- Block items (inventory, held, dropped) keep their 3D Bedrock shape
-- Other items whose Java model has `elements` are drawn in 3D when held, through generated Bedrock attachables. The position in the hand is approximate.
-- Item icons chosen per stack from Java 1.21.4 item definitions (`condition`, `select`, `range_dispatch` on damage, count, custom name, enchantments and display context) and OptiFine CIT (`items`, `damage`, `stackSize`, `enchantmentIDs`, `enchantmentLevels`, `nbt.display.Name`). In testing this applied to held items; inventory and hotbar icons still show the default case.
+- Switching and ordering packs inside a world (see [Switching packs inside a world](#switching-packs-inside-a-world))
 
 ## Requirements
 
@@ -57,16 +69,28 @@ Java packs are converted at startup, so a pack newly dropped into the `packs` fo
 
 ## Limitations
 
-- Entity models, GUI, fonts, sounds, shaders, and mod-specific extensions are not converted. Item icons chosen per stack switch in hand but not yet in the inventory or hotbar, and CIT `model=` rules are drawn as their texture only. OptiFine CTM `overlay` is not supported.
-- Switching packs inside a world is new and has been tested on few setups. Adding a pack shows the game's own loading screen for about 20 seconds; removing one takes about 2 seconds. Restart the game if textures look wrong after a switch.
-- On Bedrock 1.26.60.05, switching worlds in the same session can crash with converted Bedrock packs. The crash reproduced with a converted Faithful 32x pack active and the mod unloaded. The same worlds switched successfully with their resource packs removed. The underlying cause is still unknown.
-- Offline checks against 105 distributed packs found problems that are still open:
-  - some packs reference textures or models absent from both the selected packs and vanilla,
-  - faces with out-of-range texture coordinates are clipped to the tile and may look different.
-- Java `light_emission` on model elements is not drawn: Bedrock 1.26 lights blocks from a light volume, not from the per-vertex value Kiln can change.
+Not converted:
+
+- Entity models, GUI, fonts, sounds, shaders, and mod-specific extensions.
+- OptiFine CTM `overlay`. CIT `model=` rules are drawn as their texture only.
+- Java `light_emission` on model elements: Bedrock 1.26 lights blocks from a light volume, not from the per-vertex value Kiln can change.
+
+Partly working:
+
+- Item icons chosen per stack switch for held items, but inventory and hotbar icons still show the default case (the game caches them per item type).
+- 3D held items are placed in the hand only approximately.
 - Java water textures are written to Bedrock's grey water images, but Bedrock 1.26.60 kept drawing its own water in testing (other animated textures such as magma do change).
-- A jukebox's model updates within about half a second after a disc is inserted or removed; this has not been checked in game yet.
+- Offline checks against 105 distributed packs found problems that are still open: some packs reference textures or models absent from both the selected packs and vanilla, and faces with out-of-range texture coordinates are clipped to the tile and may look different.
+
+Not checked in game yet:
+
+- labPBR texture sets, vine `up`, sea pickle `waterlogged`, and the jukebox model update after a disc is inserted or removed (expected within about half a second).
 - Not every converted block has been checked in game.
+
+Known issues:
+
+- Switching packs inside a world has been tested on few setups. Adding a pack shows the game's own loading screen for about 20 seconds; removing one takes about 2 seconds. Restart the game if textures look wrong after a switch.
+- On Bedrock 1.26.60.05, switching worlds in the same session can crash with converted Bedrock packs. The crash reproduced with a converted Faithful 32x pack active and the mod unloaded. The same worlds switched successfully with their resource packs removed. The underlying cause is still unknown.
 
 ## For pack authors and mod developers
 
@@ -127,14 +151,20 @@ Pack authors can add two options at the end:
 - `--report` writes `<out>/report.html`: the conversion summary, every note (missing models and textures, unsupported CTM or CIT rules), and a preview of the textures each converted block uses.
 - `--mcpack <file>` packages the generated Bedrock resource pack as an `.mcpack` for import.
 
+## Acknowledgments
+
+- [LeviLamina](https://github.com/LiteLDev/LeviLamina) by LiteLDev: the mod loader and the game headers Kiln is built on.
+- [Tessera](https://github.com/AFAlimru/Tessera) by AFAlimru (LGPL-3.0): the in-world pack switching follows its approach (replacing the full stack the loader serves, running the game's own reload routine, waiting for the terrain atlas, and refreshing player skins afterwards). Its fix for Bedrock's 2x2 animated tile was taken over too, and its feature list guided which gaps Kiln filled next.
+- [Chunker](https://github.com/HiveGamesOSS/Chunker) by Hive Games (MIT): the Bedrock to Java block state table (`data/state_map.json`, shipped with the mod) is generated from its block mappings. See [`data/NOTICE.md`](data/NOTICE.md) and `tools/statemap/` to regenerate it.
+- [Continuity](https://github.com/PepperCode1/Continuity) by PepperCode1 (LGPL-3.0): the connected texture tile tables follow it, and it matches OptiFine.
+- [ViaBedrock](https://github.com/RaphiMC/ViaBedrock) by RaphiMC: earlier versions read its block state mappings, which shaped how Kiln derives states Bedrock lacks.
+- [OptiFine](https://optifine.net), [Respackopts](https://modrinth.com/mod/respackopts) and [labPBR](https://shaderlabs.org/wiki/LabPBR_Material_Standard): the pack formats Kiln reads.
+- [miniz](https://github.com/richgel999/miniz) and [stb](https://github.com/nothings/stb): ZIP and PNG handling, fetched at build time under their own licenses.
+
 ## Legal
 
 - This project is not affiliated with or endorsed by Mojang or Microsoft.
 - No game assets or resource packs are included. Respect the license of every resource pack you convert; do not redistribute converted output without the author's permission.
-- The Bedrock to Java block state table (`data/state_map.json`, shipped with the mod) is generated from the block mappings of [Chunker](https://github.com/HiveGamesOSS/Chunker) by Hive Games (MIT). See [`data/NOTICE.md`](data/NOTICE.md) and `tools/statemap/` to regenerate it.
-- The connected texture tile tables follow [Continuity](https://github.com/PepperCode1/Continuity) by PepperCode1 (LGPL-3.0), which matches OptiFine.
-- The in-world pack switching follows the approach of [Tessera](https://github.com/AFAlimru/Tessera) by AFAlimru (LGPL-3.0): replacing the full stack the loader serves, running the game's own reload routine, waiting for the terrain atlas, and refreshing player skins afterwards.
-- Dependencies fetched at build time: LeviLamina, [miniz](https://github.com/richgel999/miniz) and [stb](https://github.com/nothings/stb), each under its own license.
 
 ## License
 
