@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Java files inside Bedrock resource packs are converted. Without the Java jar, common vanilla parent models are replaced by built-in stand-ins.
 - labPBR `_n` and `_s` maps are converted to Bedrock texture sets, and the pack declares the `pbr` capability.
 - Items whose Java model has `elements` (not block items) are drawn in 3D in hand with generated attachables.
 - Item icons follow Java 1.21.4 item definitions and OptiFine CIT per stack (damage, count, name, enchantments). Checked in game for a held item; inventory icons do not switch yet.

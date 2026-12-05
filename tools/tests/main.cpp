@@ -1145,6 +1145,37 @@ int wmain(int argc, wchar_t** argv) {
             check(read(pbrOptions.outPack / "manifest.json")["capabilities"][0] == "pbr", "pbr capability");
             std::cout << "PASS: labPBR maps become Bedrock texture sets\n";
         }
+
+        {
+            // Without the jar, vanilla parents resolve from the built-in stand-ins
+            auto standIn = root / "standin-pack";
+            auto sa = standIn / "assets/minecraft";
+            write(sa / "blockstates/stone.json", R"({"variants":{"":{"model":"block/stone"}}})");
+            write(sa / "models/block/stone.json", R"({"parent":"minecraft:block/cube_column","textures":{"end":"block/s_end","side":"block/s_side"}})");
+            write(sa / "blockstates/dirt.json", R"({"variants":{"":{"model":"block/dirt"}}})");
+            write(sa / "models/block/dirt.json", R"({"parent":"block/slab","textures":{"bottom":"block/s_end","top":"block/s_end","side":"block/s_side"}})");
+            unsigned char px[4 * 4 * 4] = {};
+            for (auto const* t : {"s_end", "s_side"}) {
+                fs::create_directories(sa / "textures/block");
+                check(stbi_write_png((sa / "textures/block" / (std::string(t) + ".png")).string().c_str(), 4, 4, 4, px, 16) != 0, "fixture");
+            }
+            write(root / "standin-states.json", R"({"minecraft:stone":"minecraft:stone","minecraft:dirt":"minecraft:dirt"})");
+            auto standOptions = options;
+            standOptions.pack = standIn;
+            standOptions.lowerPacks.clear();
+            standOptions.vanillaJar.clear();
+            standOptions.stateMap = root / "standin-states.json";
+            standOptions.outPack = root / "standin-result/resource_pack";
+            standOptions.outModels = root / "standin-result/models.json";
+            auto standResult = jpb::convertPack(standOptions);
+            check(standResult.ok && standResult.bedrockBlocks == 2, "stand-in parents resolve without the jar");
+            auto standModels = read(standOptions.outModels);
+            auto const& stoneFaces = standModels["variants"][standModels["bedrock"]["minecraft:stone"][""].get<size_t>()][0]["elements"][0]["faces"];
+            check(stoneFaces.size() == 6 && stoneFaces["up"]["tex"] != stoneFaces["north"]["tex"], "cube_column ends and sides");
+            auto const& slab = standModels["variants"][standModels["bedrock"]["minecraft:dirt"][""].get<size_t>()][0]["elements"][0];
+            check(slab["to"][1].get<double>() == 8.0, "slab is half height");
+            std::cout << "PASS: built-in stand-in parent models work without the Java jar\n";
+        }
         return 0;
     } catch (std::exception const& ex) {
         std::cerr << "FAIL: " << ex.what() << '\n';

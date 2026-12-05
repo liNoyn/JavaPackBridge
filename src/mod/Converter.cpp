@@ -895,6 +895,8 @@ struct FrameLayout {
     std::vector<Sample> samples;
 };
 
+#include "mod/BuiltinModels.inc"
+
 class Converter {
 public:
     Layered&                     src;
@@ -921,6 +923,10 @@ public:
         auto [ns, path] = splitId(rid);
         auto file       = "assets/" + ns + "/models/" + path + ".json";
         auto data       = src.read(file);
+        if (!data && ns == "minecraft") {
+            // Without the Java jar, common vanilla parents come from Kiln's own stand-ins
+            if (auto it = kBuiltinModels.find(path); it != kBuiltinModels.end()) return parseJson(it->second);
+        }
         if (!data) return std::nullopt;
         if (src.inPack(file)) fromPack = true;
         auto j = parseJson(*data);
@@ -3159,6 +3165,7 @@ ConvertResult convertPack(ConvertOptions const& opt) {
             appendFlipbook(full, {{"flipbook_texture", data[key]["textures"]}, {"atlas_tile", key}});
     // Use the Java pack's icon and description (easier to tell apart in the settings screen)
     if (auto icon = src.packs.back().source->read("pack.png")) writeFile(opt.outPack / "pack_icon.png", *icon);
+    else if (auto bedrockIcon = src.packs.back().source->read("pack_icon.png")) writeFile(opt.outPack / "pack_icon.png", *bedrockIcon);
     auto description = javaPackDescription(*src.packs.back().source);
     if (!description.empty()) description += "\n";
     description += "Java resource pack (converted by Kiln)";

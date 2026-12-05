@@ -299,7 +299,7 @@ struct ModelSet {
 // One Bedrock resource pack is created per Java pack (toggle them in the game's resource pack list)
 constexpr char const* kPackPrefix       = "Kiln_";
 constexpr char const* kOldPackPrefix    = "JavaPackBridge_"; // folders made before the rename (removed at startup)
-constexpr int         kConverterVersion = 52; // Bump when the conversion changes (rebuilds the cache)
+constexpr int         kConverterVersion = 53; // Bump when the conversion changes (rebuilds the cache)
 
 // ------------------------------------------------------------------ state
 
@@ -334,6 +334,8 @@ public:
         std::string           error;
     };
     std::filesystem::path    packsDir() const { return getSelf().getModDir() / "packs"; }
+    // Bedrock packs that carry Java files (assets/minecraft/...) are listed as "@<folder>"
+    std::filesystem::path    packSource(std::string const& name) const;
     std::vector<std::string> listPacks() const;
     std::string              currentPack() const {
         std::lock_guard lock(mModelsMutex);
@@ -2054,8 +2056,23 @@ std::vector<std::string> Kiln::listPacks() const {
         if (e.is_regular_file() && isPackArchive(e.path())) out.push_back(n);
         else if (e.is_directory() && fs::exists(e.path() / "pack.mcmeta", ec)) out.push_back(n);
     }
+    for (auto const& root : {devPacksDir(), devPacksDir().parent_path() / "resource_packs"})
+        for (auto& e : fs::directory_iterator(root, ec)) {
+            auto n = pathUtf8(e.path().filename());
+            if (!e.is_directory(ec) || n.starts_with(kPackPrefix) || n.starts_with(kOldPackPrefix)) continue;
+            if (fs::exists(e.path() / "manifest.json", ec) && fs::is_directory(e.path() / "assets" / "minecraft", ec))
+                out.push_back("@" + n);
+        }
     std::sort(out.begin(), out.end());
     return out;
+}
+
+fs::path Kiln::packSource(std::string const& name) const {
+    std::error_code ec;
+    if (name.starts_with("@"))
+        for (auto const& root : {devPacksDir(), devPacksDir().parent_path() / "resource_packs"})
+            if (auto dir = root / fs::u8path(name.substr(1)); fs::is_directory(dir, ec)) return dir;
+    return packsDir() / fs::u8path(name);
 }
 
 fs::path Kiln::findJavaJar() const {
@@ -2109,7 +2126,7 @@ void Kiln::prepareTextureMap() {
 Kiln::Prepared Kiln::prepare(std::string const& name) {
     Prepared p;
     p.name         = name;
-    auto src       = packsDir() / fs::u8path(name);
+    auto src       = packSource(name);
     // Seeded with the mod's former name, so pack UUIDs (and the stacks that saved them) stay the same.
     auto hash      = sha1Hex(std::string("JavaPackBridge:") + name);
     p.uuid         = uuidFromHex(hash, 0);
@@ -2131,7 +2148,9 @@ Kiln::Prepared Kiln::prepare(std::string const& name) {
     // Respackopts settings ("<pack name>.options.json" in the packs folder; created from the pack defaults during conversion)
     auto options      = packsDir() / fs::u8path(name + ".options.json");
     auto makeStamp    = [&] {
-        return "v" + std::to_string(kConverterVersion) + "|" + mTextureMapStamp + "|" + fileStamp(src) + "|" + pathUtf8(jar) + "|"
+        // A Bedrock pack is stamped by its Java files only (its own images can be large)
+        auto source = name.starts_with("@") ? fileStamp(src / "assets") + "|" + fileStamp(src / "manifest.json") : fileStamp(src);
+        return "v" + std::to_string(kConverterVersion) + "|" + mTextureMapStamp + "|" + source + "|" + pathUtf8(jar) + "|"
              + (jar.empty() ? "" : fileStamp(jar)) + "|" + fileStamp(state) + "|"
              + (fs::exists(options, ec) ? fileStamp(options) : std::string{});
     };
@@ -2155,7 +2174,7 @@ Kiln::Prepared Kiln::prepare(std::string const& name) {
     opt.outPack      = p.resourcePack;
     opt.name         = name;
     opt.keyTag       = hash.substr(0, 6); // tag derived from the pack name
-    opt.packTitle    = "Java: " + stemOf(name);
+    opt.packTitle    = "Java: " + stemOf(name.starts_with("@") ? name.substr(1) : name);
     opt.packUuid     = p.uuid;
     opt.moduleUuid   = uuidFromHex(hash, 8);
     opt.textureMap   = mTextureMap.empty() ? nullptr : &mTextureMap;

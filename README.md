@@ -17,6 +17,8 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 - OptiFine connected textures (`optifine/ctm` and `mcpatcher/ctm`): `ctm`, `ctm_compact`, `horizontal`, `vertical`, `horizontal+vertical`, `vertical+horizontal`, `top`, `random`, `repeat` and `fixed`, matched by block or by texture. `overlay` is not supported, and `connect=tile` joins blocks that use the matched texture.
 - Texture-only packs: changed textures are placed at the matching Bedrock texture paths
 - Stacking several packs, including overlays, `filter.block` and nested ZIPs
+- Bedrock resource packs that carry Java files (`assets/minecraft/...` next to `manifest.json`) in `development_resource_packs` or `resource_packs` are converted too and listed as Java packs
+- Without the Java jar, common vanilla parent models (`cube_all`, `cube_column`, `cube_bottom_top`, `orientable`, `leaves`, `cross`, slabs, carpet, `item/generated`) come from Kiln's own stand-ins
 - [Respackopts](https://modrinth.com/mod/respackopts) conditional files, configured with a JSON file
 - Block states that Bedrock does not have, derived while drawing: connections, redstone, pistons, note blocks, sculk sensors, target blocks, leaves `distance`, jukebox `has_record`, grass, mycelium and podzol `snowy`, vine `up`, repeater `locked`, and door values that Bedrock stores on only one half. Comparators use Bedrock's output flag for `powered`, and live sea pickles are `waterlogged`
 - Block items (inventory, held, dropped) keep their 3D Bedrock shape
