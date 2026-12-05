@@ -299,7 +299,7 @@ struct ModelSet {
 // One Bedrock resource pack is created per Java pack (toggle them in the game's resource pack list)
 constexpr char const* kPackPrefix       = "Kiln_";
 constexpr char const* kOldPackPrefix    = "JavaPackBridge_"; // folders made before the rename (removed at startup)
-constexpr int         kConverterVersion = 51; // Bump when the conversion changes (rebuilds the cache)
+constexpr int         kConverterVersion = 52; // Bump when the conversion changes (rebuilds the cache)
 
 // ------------------------------------------------------------------ state
 

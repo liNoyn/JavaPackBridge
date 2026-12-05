@@ -2689,6 +2689,76 @@ bool writeAttachable(Converter& conv, ConvertOptions const& opt, std::string con
 }
 } // namespace
 
+// ------------------------------------------------------------------ labPBR -> Bedrock texture sets
+
+namespace {
+// Java texture "ns:path" with labPBR companions (path_n.png, path_s.png) -> Bedrock normal and MER images and a
+// texture_set.json next to the colour image at `out` (path without extension). Returns false when there are none.
+bool writeLabPbr(Layered& src, std::string const& full, fs::path const& out) {
+    auto [ns, path] = splitId(full);
+    auto base = "assets/" + ns + "/textures/" + path;
+    auto normal = src.read(base + "_n.png"), specular = src.read(base + "_s.png");
+    if (!normal && !specular) return false;
+    auto load = [](std::string const& png, int& w, int& h) {
+        int ch = 0;
+        auto* px = stbi_load_from_memory(reinterpret_cast<stbi_uc const*>(png.data()), (int)png.size(), &w, &h, &ch, 4);
+        std::vector<unsigned char> v;
+        if (px) {
+            h = std::min(h, w); // first frame
+            v.assign(px, px + size_t(w) * h * 4);
+            stbi_image_free(px);
+        }
+        return v;
+    };
+    auto save = [](fs::path const& file, std::vector<unsigned char> const& px, int w, int h) {
+        std::string png;
+        stbi_write_png_to_func(
+            [](void* ctx, void* data, int size) { static_cast<std::string*>(ctx)->append(static_cast<char*>(data), size); },
+            &png, w, h, 4, px.data(), w * 4
+        );
+        return writeFile(file, png);
+    };
+    auto stem = pathUtf8(out.filename());
+    ojson set;
+    set["color"] = stem;
+    if (normal) {
+        int w = 0, h = 0;
+        auto px = load(*normal, w, h);
+        if (!px.empty()) {
+            // labPBR keeps X and Y; Z is rebuilt. Blue (ambient occlusion) and alpha (height) are not used by Bedrock.
+            for (size_t i = 0; i < px.size(); i += 4) {
+                double x = px[i] / 127.5 - 1, y = px[i + 1] / 127.5 - 1;
+                double z = std::sqrt(std::max(0.0, 1 - x * x - y * y));
+                px[i + 2] = (unsigned char)std::lround((z + 1) * 127.5);
+                px[i + 3] = 255;
+            }
+            if (save(fs::path(out).concat("_normal.png"), px, w, h)) set["normal"] = stem + "_normal";
+        }
+    }
+    if (specular) {
+        int w = 0, h = 0;
+        auto px = load(*specular, w, h);
+        if (!px.empty()) {
+            // labPBR: R perceptual smoothness, G F0 (230+ metal), A emission (255 none). Bedrock MER: metal, emissive, roughness.
+            for (size_t i = 0; i < px.size(); i += 4) {
+                double smooth = px[i] / 255.0;
+                int    f0 = px[i + 1], emission = px[i + 3];
+                px[i]     = f0 >= 230 ? 255 : 0;
+                px[i + 1] = emission == 255 ? 0 : (unsigned char)std::min(255, emission * 255 / 254);
+                px[i + 2] = (unsigned char)std::lround(std::pow(1 - smooth, 2) * 255);
+                px[i + 3] = 255;
+            }
+            if (save(fs::path(out).concat("_mer.png"), px, w, h)) set["metalness_emissive_roughness"] = stem + "_mer";
+        }
+    }
+    if (set.size() == 1) return false;
+    ojson file;
+    file["format_version"] = "1.16.100";
+    file["minecraft:texture_set"] = std::move(set);
+    return writeFile(fs::path(out).concat(".texture_set.json"), file.dump(1));
+}
+} // namespace
+
 ConvertResult convertPack(ConvertOptions const& opt) {
     ConvertResult r;
     Layered       src;
@@ -3006,6 +3076,7 @@ ConvertResult convertPack(ConvertOptions const& opt) {
                 nativeBindings.try_emplace("minecraft:" + candidates[i], ref->second);
         }
     }
+    size_t pbrSets = 0; // labPBR texture sets written
     std::map<std::string, std::string> rename; // textures missing from the pack: jpb key -> Bedrock key
     ojson                              data   = ojson::object();
     size_t                             copied = 0;
@@ -3052,6 +3123,7 @@ ConvertResult convertPack(ConvertOptions const& opt) {
         writeFile(opt.outPack / fs::u8path(rel + ".png"), *png);
         ++copied;
         data[key] = {{"textures", rel}};
+        if (!conv.frameLayout(full) && writeLabPbr(src, full, opt.outPack / fs::u8path(rel))) ++pbrSets;
     }
     for (auto& [key, rt] : conv.rotated) {
         if (!used.count(key)) continue;
@@ -3162,6 +3234,7 @@ ConvertResult convertPack(ConvertOptions const& opt) {
             }
             if (!writeFile(opt.outPack / fs::u8path(brel + ".png"), png)) continue;
             ++r.overridden;
+            if (!conv.frameLayout(full) && writeLabPbr(src, full, opt.outPack / fs::u8path(brel))) ++pbrSets;
             if (!conv.frameLayout(full) || tiles == nativeFlipbooks.end()) continue;
             for (auto const& [tile, target] : tiles->second) {
                 auto [it, inserted] = nativeAnimations.try_emplace(tile, full, target);
@@ -3394,6 +3467,13 @@ ConvertResult convertPack(ConvertOptions const& opt) {
             atlas["texture_data"]       = itemAtlas;
             writeFile(opt.outPack / "textures" / "item_texture.json", atlas.dump(1));
         }
+    }
+
+    // Packs with texture sets declare the PBR capability (Vibrant Visuals and ray tracing read them)
+    if (pbrSets) {
+        manifest["capabilities"] = ojson::array({"pbr"});
+        writeFile(opt.outPack / "manifest.json", manifest.dump(1));
+        conv.note("labPBR texture sets: " + std::to_string(pbrSets));
     }
 
     // Write the merged plane images and add them to the texture list

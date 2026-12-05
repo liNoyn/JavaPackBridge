@@ -1110,6 +1110,41 @@ int wmain(int argc, wchar_t** argv) {
             check(shadeOf(stack) == 4, "CIT matches the name pattern and sharpness");
             std::cout << "PASS: item definitions and CIT rules pick icons per stack\n";
         }
+
+        {
+            // labPBR companions become a Bedrock texture set
+            auto pbrPack = root / "pbr-pack";
+            auto pa = pbrPack / "assets/minecraft";
+            write(pa / "blockstates/glass.json", R"({"variants":{"":{"model":"block/pbr"}}})");
+            write(pa / "models/block/pbr.json",
+                R"({"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"north":{"texture":"block/pbr"}}}]})");
+            unsigned char px[16 * 16 * 4];
+            auto fill = [&](fs::path const& f, unsigned char r, unsigned char g, unsigned char b, unsigned char a) {
+                fs::create_directories(f.parent_path());
+                for (int i = 0; i < 256; ++i) px[i * 4] = r, px[i * 4 + 1] = g, px[i * 4 + 2] = b, px[i * 4 + 3] = a;
+                check(stbi_write_png(f.string().c_str(), 16, 16, 4, px, 64) != 0, "write PBR fixture");
+            };
+            fill(pa / "textures/block/pbr.png", 200, 200, 200, 255);
+            fill(pa / "textures/block/pbr_n.png", 128, 128, 255, 255);
+            fill(pa / "textures/block/pbr_s.png", 255, 255, 0, 127);
+            write(root / "pbr-states.json", R"({"minecraft:glass":"minecraft:glass"})");
+            auto pbrOptions = options;
+            pbrOptions.pack = pbrPack;
+            pbrOptions.lowerPacks.clear();
+            pbrOptions.stateMap = root / "pbr-states.json";
+            pbrOptions.outPack = root / "pbr-result/resource_pack";
+            pbrOptions.outModels = root / "pbr-result/models.json";
+            check(jpb::convertPack(pbrOptions).ok, "PBR pack must convert");
+            auto set = read(pbrOptions.outPack / "textures/jpb/test/minecraft/block/pbr.texture_set.json");
+            check(set["minecraft:texture_set"]["color"] == "pbr" && set["minecraft:texture_set"]["normal"] == "pbr_normal"
+                && set["minecraft:texture_set"]["metalness_emissive_roughness"] == "pbr_mer", "texture set names");
+            int w, h, ch;
+            auto* mer = stbi_load((pbrOptions.outPack / "textures/jpb/test/minecraft/block/pbr_mer.png").string().c_str(), &w, &h, &ch, 4);
+            check(mer && mer[0] == 255 && mer[1] > 120 && mer[1] < 135 && mer[2] == 0, "metal, half emissive, smooth");
+            stbi_image_free(mer);
+            check(read(pbrOptions.outPack / "manifest.json")["capabilities"][0] == "pbr", "pbr capability");
+            std::cout << "PASS: labPBR maps become Bedrock texture sets\n";
+        }
         return 0;
     } catch (std::exception const& ex) {
         std::cerr << "FAIL: " << ex.what() << '\n';

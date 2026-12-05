@@ -13,6 +13,7 @@ Drop a Java resource pack (`.zip` or folder) into the mod's `packs` folder. At s
 - Block models from `blockstates` and `models`: variants, multipart, weighted random models, element rotations, `uvlock`
 - Java face UVs, tinting, cutout and translucent faces, and `"shade": false` elements
 - Animated block textures (frame order, timing and interpolation)
+- labPBR normal (`_n`) and specular (`_s`) maps become Bedrock texture sets (normal and MER) for Vibrant Visuals and ray tracing. Not checked in game yet.
 - OptiFine connected textures (`optifine/ctm` and `mcpatcher/ctm`): `ctm`, `ctm_compact`, `horizontal`, `vertical`, `horizontal+vertical`, `vertical+horizontal`, `top`, `random`, `repeat` and `fixed`, matched by block or by texture. `overlay` is not supported, and `connect=tile` joins blocks that use the matched texture.
 - Texture-only packs: changed textures are placed at the matching Bedrock texture paths
 - Stacking several packs, including overlays, `filter.block` and nested ZIPs
