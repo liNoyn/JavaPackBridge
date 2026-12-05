@@ -154,7 +154,7 @@ Pack authors can add two options at the end:
 ## Acknowledgments
 
 - [LeviLamina](https://github.com/LiteLDev/LeviLamina) by LiteLDev: the mod loader and the game headers Kiln is built on.
-- [Tessera](https://github.com/AFAlimru/Tessera) by AFAlimru (LGPL-3.0): the in-world pack switching follows its approach (replacing the full stack the loader serves, running the game's own reload routine, waiting for the terrain atlas, and refreshing player skins afterwards). Its fix for Bedrock's 2x2 animated tile was taken over too, and its feature list guided which gaps Kiln filled next.
+- [Tessera](https://github.com/AFAlimru/Tessera) by AFAlimru (LGPL-3.0): the in-world pack switching follows its approach (replacing the full stack the loader serves, running the game's own reload routine, waiting for the terrain atlas, and refreshing player skins afterwards). The conversion of Java flowing water and lava textures to Bedrock's layout also comes from its findings, and its feature list guided which gaps Kiln filled next.
 - [Chunker](https://github.com/HiveGamesOSS/Chunker) by Hive Games (MIT): the Bedrock to Java block state table (`data/state_map.json`, shipped with the mod) is generated from its block mappings. See [`data/NOTICE.md`](data/NOTICE.md) and `tools/statemap/` to regenerate it.
 - [Continuity](https://github.com/PepperCode1/Continuity) by PepperCode1 (LGPL-3.0): the connected texture tile tables follow it, and it matches OptiFine.
 - [ViaBedrock](https://github.com/RaphiMC/ViaBedrock) by RaphiMC: earlier versions read its block state mappings, which shaped how Kiln derives states Bedrock lacks.
